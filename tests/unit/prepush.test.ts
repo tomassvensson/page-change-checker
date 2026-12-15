@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 
 import {
   checkCiConfiguration,
@@ -85,6 +86,44 @@ it('checks Node, filename case, strict YAML, action pins and package-lock consis
 it('validates tracked repository configuration', () => {
   quiet();
   expect(() => checkCiConfiguration()).not.toThrow();
+});
+it('keeps SonarCloud OIDC on trusted main pushes and passes the token only to the scan', () => {
+  const source = readFileSync('.github/workflows/ci.yml', 'utf8');
+  const workflow = parse(source) as {
+    jobs: {
+      verify: { steps: { name: string }[] };
+      sonar: { steps: { with?: { args?: string } }[] };
+    };
+  };
+  const onMainPush =
+    "github.repository == 'tomassvensson/page-change-checker' && github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  expect(workflow.jobs.verify).not.toHaveProperty('permissions.id-token');
+  expect(
+    workflow.jobs.verify.steps.find((step) => step.name === 'Upload coverage for SonarQube Cloud')
+  ).toMatchObject({
+    if: onMainPush,
+    with: {
+      name: 'sonar-lcov',
+      path: 'coverage/lcov.info',
+      'if-no-files-found': 'error',
+      'retention-days': 1
+    }
+  });
+  expect(workflow.jobs.sonar).toMatchObject({
+    if: onMainPush,
+    needs: 'verify',
+    permissions: { contents: 'read', 'id-token': 'write' },
+    steps: [
+      expect.objectContaining({ with: { 'fetch-depth': 0, 'persist-credentials': false } }),
+      expect.objectContaining({ with: { name: 'sonar-lcov', path: 'coverage' } }),
+      expect.objectContaining({ id: 'sonar-auth', with: { 'export-env': false } }),
+      expect.objectContaining({
+        env: { SONAR_TOKEN: '${{ steps.sonar-auth.outputs.sonar-token }}' }
+      })
+    ]
+  });
+  expect(workflow.jobs.sonar.steps[3]?.with?.args).toContain('-Dsonar.qualitygate.wait=true');
+  expect(source).not.toContain('secrets.SONAR_TOKEN');
 });
 it('does not expose Cloud token or response contents on any failure', async () => {
   quiet();

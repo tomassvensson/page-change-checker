@@ -7,7 +7,7 @@ export async function checkSonarCloudAuth(
 ) {
   if (!token?.trim())
     throw new Error(
-      'A SonarCloud token is required. Configure SONAR_CLOUD_TOKEN locally and the repository SONAR_TOKEN secret; do not use a NAS token.'
+      'A SonarCloud token is required for this optional local check. Set SONAR_CLOUD_TOKEN to a Cloud token, not a NAS token.'
     );
   const headers = { Authorization: `Bearer ${token.trim()}` };
   const auth = await request('https://sonarcloud.io/api/authentication/validate', {

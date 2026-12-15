@@ -145,13 +145,10 @@ when no native test database is available. Tests use session-local temporary tab
 and do not alter permanent history. This computer can use its native server, not
 Docker PostgreSQL.
 
-Set `SONAR_CLOUD_TOKEN` locally to preflight Cloud authentication and analysis
-provisioning before expensive checks. Missing credentials produce a warning;
-supplied invalid credentials stop the push. The repository's `SONAR_TOKEN` secret
-must contain the same valid **Cloud** token, not a NAS token. Hooks cannot read
-GitHub secrets, so local success cannot guarantee remote authentication. CI repeats
-the preflight early and still requires the actual Sonar quality gate. NAS analysis
-is separate.
+No token is needed locally for the GitHub Actions SonarQube Cloud scan. If you
+set `SONAR_CLOUD_TOKEN` for the optional local Cloud credential check, invalid
+credentials stop the push. This check is separate from GitHub Actions OIDC and
+cannot verify the remote quality gate. NAS analysis is also separate.
 
 Private tool checkpoint refs are not publishable history. The default guard scans
 heads, tags, remote-tracking refs and the outgoing commit; use
@@ -194,8 +191,18 @@ npm run lint && npm run format:check
 
 ## SonarCloud
 
-The project is connected to SonarCloud via `sonar-project.properties`.
-Coverage is uploaded automatically in CI via the `sonarqube-scan-action` step.
+The canonical repository scans pushes to `main` in a dedicated CI job after
+verification. That job downloads the same run's LCOV artifact and uses GitHub
+OIDC to request a short-lived token for the bound SonarQube Cloud project. Only
+the scan step receives it, and the scan waits for the quality gate. Pull
+requests and forks still run the regular verification jobs without OIDC.
+
+An organization admin must enable **Secretless analysis for GitHub Actions**
+under **Administration → Organization settings → Analysis**. The project must
+be bound to the GitHub repository. Once a secretless scan succeeds, the old
+GitHub Actions `SONAR_TOKEN` secret can be removed; the workflow no longer
+reads it.
+
 To run a local analysis, install the [SonarScanner CLI](https://docs.sonarqube.org/latest/analyzing-source-code/scanners/sonarscanner/) and run:
 
 ```bash

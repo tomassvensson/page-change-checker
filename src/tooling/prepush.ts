@@ -177,7 +177,7 @@ export async function runPrepush(
     if (process.env.SONAR_CLOUD_TOKEN) await dependencies.auth(process.env.SONAR_CLOUD_TOKEN);
     else
       console.warn(
-        'SonarCloud authentication was NOT checked locally: SONAR_CLOUD_TOKEN is unset. GitHub secrets are not readable; an invalid remote SONAR_TOKEN can still fail CI.'
+        'SonarQube Cloud OIDC authentication and the quality gate run in GitHub Actions on main.'
       );
     snapshot = dependencies.prepare(root, sha);
     const env = snapshotEnvironment(root, snapshot, settings, process.env);
