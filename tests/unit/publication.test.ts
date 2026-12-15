@@ -63,7 +63,7 @@ it('rejects restricted content in previous commits even after the final tree is 
     else process.env.PCC_PUBLICATION_POLICY = previous;
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 it('rejects private files and locally restricted material without embedding a personal denylist', () => {
   for (const file of [

@@ -63,10 +63,23 @@ export async function writeReplayFile(
   contents: AsyncIterable<Buffer | string>
 ): Promise<void> {
   const temporary = `${path}.${randomUUID()}.tmp`;
+  const output = createWriteStream(temporary, { flags: 'wx', mode: 0o600 });
+  let created = false;
+  output.once('open', () => {
+    created = true;
+  });
+  const closed = new Promise<void>((resolve) => {
+    output.once('close', resolve);
+  });
   try {
-    await pipeline(contents, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
+    await pipeline(contents, output);
+    await closed;
     await rename(temporary, path);
   } finally {
-    await rm(temporary, { force: true });
+    // A failed producer can reject the pipeline before the file has even opened.
+    // Wait for the stream to finish opening and closing before removing its file.
+    output.destroy();
+    await closed;
+    if (created) await rm(temporary, { force: true });
   }
 }

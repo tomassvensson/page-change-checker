@@ -4,8 +4,8 @@
 
 | Tool                  | Minimum version         | Install                                       |
 | --------------------- | ----------------------- | --------------------------------------------- |
-| Node.js               | 24                      | [nodejs.org](https://nodejs.org/)             |
-| npm                   | bundled with Node.js 24 | —                                             |
+| Node.js               | 26                      | [nodejs.org](https://nodejs.org/)             |
+| npm                   | bundled with Node.js 26 | —                                             |
 | Chromium (Playwright) | any recent              | `npx playwright install chromium --with-deps` |
 
 ## First-time setup

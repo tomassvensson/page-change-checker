@@ -208,7 +208,8 @@ it(
       stubs.sqlFailure = false;
       stubs.credentialFailure = false;
       await server.close();
-      rmSync(root, { recursive: true, force: true });
+      // Chromium or antivirus can briefly retain handles after the context closes on Windows.
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }
 );

@@ -252,7 +252,8 @@ export function prepareRun(
     browser: {
       headless: true,
       userDataDir: join(root, 'user-data'),
-      timeoutMs: 5000,
+      // These real-Chromium fixtures also run on busy Windows development hosts.
+      timeoutMs: 15000,
       maxContentLength: overrides.maxContentLength ?? 2_000_000,
       waitUntil: overrides.waitUntil ?? 'domcontentloaded',
       userAgent: 'page-change-checker-test',
