@@ -33,7 +33,7 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "commander": "^15.1.0",
     "diff": "^9.0.0",
     "ipaddr.js": "^2.5.0",
