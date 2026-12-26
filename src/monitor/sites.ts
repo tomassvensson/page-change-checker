@@ -45,7 +45,11 @@ export function authenticationFailure(
   if (check?.loggedOutUrlContains?.some((marker) => route.includes(marker.toLowerCase())))
     return 'Authentication is unavailable because the browser reached a login page.';
   const body = normalized(text);
-  const prompt = check?.loggedOutTextContains?.find((marker) => body.includes(normalized(marker)));
+  const markers = [
+    ...(check?.loggedOutTextContains ?? []),
+    ...(target.autoLogin?.loggedOutTextContains ?? [])
+  ];
+  const prompt = markers.find((marker) => body.includes(normalized(marker)));
   if (prompt) return 'Authentication is unavailable because a configured login prompt is visible.';
   if (
     !signInOnly &&

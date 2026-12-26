@@ -304,6 +304,35 @@ describe('actual production browser orchestration', () => {
       await denied.close();
     }
   });
+  it('blocks changed login destinations before entering a password', async () => {
+    const p = await browser.newPage();
+    try {
+      await p.route('https://example.test/**', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<form>Login<input id="name" oninput="this.form.action=\'https://other.example/\'"><input id="pass" type="password"><button>Submit</button></form>'
+        })
+      );
+      await p.goto('https://example.test/');
+      await expect(
+        ensureCredentialsLogin(p, {
+          url: p.url(),
+          usernameSelector: '#name',
+          passwordSelector: '#pass',
+          submitSelector: 'button',
+          timeoutMs: 2000,
+          maxAttempts: 1,
+          retryDelayMs: 1,
+          credentials: () => ({ user: 'sample', password: 'synthetic' }),
+          failure: () => 'Login'
+        })
+      ).rejects.toThrow('omitted');
+      expect(await p.locator('#name').inputValue()).toBe('sample');
+      expect(await p.locator('#pass').inputValue()).toBe('');
+    } finally {
+      await p.close();
+    }
+  });
   it('retries temporary credential failure, never fills access code and shares the session', async () => {
     let submits = 0;
     const server = await startServer((req, res) => {

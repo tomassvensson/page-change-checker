@@ -27,20 +27,39 @@ async function waitAuthenticated(page: Page, options: LoginOptions, expected: st
   }
   return false;
 }
+/** Bind each operation to a particular document, not a locator that can
+ * transparently resolve again after a navigation. Check the effective form
+ * target and the actual field, including aliases for forbidden selectors. */
+async function loginControl(page: Page, options: LoginOptions, expected: string, selector: string) {
+  assertLoginOrigin(page, expected);
+  const handle = await page.locator(selector).elementHandle({ timeout: options.timeoutMs });
+  const safe = await handle.evaluate(
+    (node, { origin, forbidden }) => {
+      if (location.origin !== origin || forbidden.some((css) => node.matches(css))) return false;
+      const form = node.closest('form');
+      const action = node.getAttribute('formaction') ?? form?.getAttribute('action');
+      return !action || new URL(action, document.baseURI).origin === origin;
+    },
+    { origin: expected, forbidden: options.forbiddenSelectors ?? [] }
+  );
+  assertLoginOrigin(page, expected);
+  if (!safe) throw new Error('Unsafe login control');
+  return handle;
+}
+
 async function submitLogin(page: Page, options: LoginOptions, expected: string, attempt: number) {
   assertLoginOrigin(page, expected);
   if (attempt > 0) {
     const text = await page.locator('body').innerText({ timeout: options.timeoutMs });
     if (!options.failure(page.url(), text)) return true;
   }
+  const username = await loginControl(page, options, expected, options.usernameSelector);
   const credential = options.credentials();
-  await page
-    .locator(options.usernameSelector)
-    .fill(credential.user, { timeout: options.timeoutMs });
-  await page
-    .locator(options.passwordSelector)
-    .fill(credential.password, { timeout: options.timeoutMs });
-  await page.locator(options.submitSelector).click({ timeout: options.timeoutMs });
+  await username.fill(credential.user, { timeout: options.timeoutMs });
+  const password = await loginControl(page, options, expected, options.passwordSelector);
+  await password.fill(credential.password, { timeout: options.timeoutMs });
+  const submit = await loginControl(page, options, expected, options.submitSelector);
+  await submit.click({ timeout: options.timeoutMs });
   return waitAuthenticated(page, options, expected);
 }
 export async function waitForContextClose(

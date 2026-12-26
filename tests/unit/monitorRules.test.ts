@@ -275,6 +275,27 @@ describe('shared production rule decisions', () => {
     };
     expect(monitorSettingsSchema.safeParse(config).success).toBe(true);
     const quiet = monitorSettingsSchema.parse(config);
+    const secure = {
+      ...config.targets[0],
+      authenticationRequired: true,
+      authCheck: { loggedOutTextContains: ['Login'] },
+      autoLogin: {
+        credentialFile: 'local.xml',
+        usernameSelector: '#name',
+        passwordSelector: '#password',
+        submitSelector: 'button'
+      }
+    };
+    expect(monitorSettingsSchema.safeParse({ ...config, targets: [secure] }).success).toBe(true);
+    for (const invalid of [
+      { ...secure, url: 'http://example.test' },
+      { ...secure, authenticationRequired: false },
+      { ...secure, authCheck: {} },
+      { ...secure, autoLogin: { ...secure.autoLogin, maxAttempts: 5, retryDelayMs: 300000 } }
+    ])
+      expect(monitorSettingsSchema.safeParse({ ...config, targets: [invalid] }).success).toBe(
+        false
+      );
     expect(quiet.showDesktopNotifications).toBe(false);
     expect(quiet.openReportOnNotification).toBe(false);
     for (const showDesktopNotifications of [false, true]) {

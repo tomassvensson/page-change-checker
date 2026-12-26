@@ -1781,6 +1781,20 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       .innerText({ timeout: 2000 })
       .catch(() => '');
     result.persistentFailure = Boolean(adapter.authenticationFailure(result.finalUrl, result.text));
+    if (
+      result.persistentFailure ||
+      target.autoLogin ||
+      (await page
+        .locator('input[type=password]:visible')
+        .count()
+        .catch(() => 1))
+    ) {
+      result.text = '';
+      result.title = saved?.title ?? '';
+      result.finalUrl = target.url;
+      result.notes.push('Diagnostic page content omitted to protect authentication details.');
+      return;
+    }
     try {
       const screenshot = await page.screenshot({ fullPage: true, timeout: 5000 });
       result.evidenceId = evidenceStore.put(

@@ -153,6 +153,35 @@ export const monitorSettingsSchema = z
           path: ['targets', index, 'id']
         });
       targets.add(target.id);
+      if (target.autoLogin) {
+        const login = target.autoLogin;
+        const attempts = login.maxAttempts ?? 3;
+        const budget = (settings.maximumRunMinutes ?? 25) * 60000 - 180000;
+        const delay = login.retryDelayMs ?? 180000;
+        if (
+          !target.url.startsWith('https://') ||
+          target.authenticationRequired !== true ||
+          !(
+            target.authCheck?.loggedOutTextContains?.length ||
+            target.authCheck?.loggedOutUrlContains?.length ||
+            login.loggedOutTextContains?.length
+          )
+        )
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Automatic login requires HTTPS, authentication and explicit login markers',
+            path: ['targets', index, 'autoLogin']
+          });
+        if (
+          (login.timeoutMs ?? 30000) >= 180000 ||
+          (attempts - 1) * delay + attempts * (login.timeoutMs ?? 30000) >= budget
+        )
+          ctx.addIssue({
+            code: 'custom',
+            message: 'Login retry policy exceeds the scan budget',
+            path: ['targets', index, 'autoLogin']
+          });
+      }
       const rules = new Set<string>();
       for (const [i, rule] of target.rules.entries()) {
         if (rules.has(rule.id))
