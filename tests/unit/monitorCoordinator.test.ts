@@ -89,10 +89,31 @@ it('records a stalled check, closes its profile and still checks the next site',
     targetBudgetMs: 5,
     closeBudgetMs: 100
   });
-  expect(result).toEqual(['Error: Target check exceeded its time budget', 'healthy']);
-  expect(inspect.mock.calls.map(([, target]) => target.id)).toEqual(['stalled', 'healthy']);
-  expect(close).toHaveBeenCalledTimes(2);
-  expect(persist).toHaveBeenCalledTimes(2);
+  expect(result).toEqual(['Error: Target check exceeded its time budget', 'healthy', 'same-site']);
+  expect(inspect.mock.calls.map(([, target]) => target.id)).toEqual([
+    'stalled',
+    'healthy',
+    'same-site'
+  ]);
+  expect(close).toHaveBeenCalledTimes(3);
+  expect(persist).toHaveBeenCalledTimes(3);
+});
+
+it('releases the profile and checks other sites before an authentication retry', async () => {
+  const order: string[] = [];
+  const targets = ['a', 'b'].map((id) => ({ id, url: 'https://' + id + '.example.test' }));
+  const results = await runTargetBatch(targets, {
+    open: () => Promise.resolve({ close: () => Promise.resolve() }),
+    inspect: (_, t, _signal, attempt) => {
+      order.push(t.id);
+      return Promise.resolve(t.id === 'a' && attempt === 1 ? 'login' : t.id);
+    },
+    retryDelay: (_, r) => (r === 'login' ? 5 : undefined),
+    persist: vi.fn(),
+    failure: () => 'failed'
+  });
+  expect(order).toEqual(['a', 'b', 'a']);
+  expect(results).toEqual(['b', 'a']);
 });
 
 it('reserves finalization time without turning unchecked targets into errors', async () => {

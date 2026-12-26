@@ -13,20 +13,28 @@ export async function runTargetBatch<
     grouped.set(origin, items);
   }
   const results: R[] = [];
-  for (const [origin, items] of grouped) {
+  const queue = [...grouped].map(([origin, items]) => ({ origin, items, readyAt: 0, attempt: 1 }));
+  while (queue.length) {
+    queue.sort((a, b) => a.readyAt - b.readyAt);
+    const { origin, items, readyAt, attempt } = queue.shift()!;
+    const wait = readyAt - (runtime.now ?? Date.now)();
+    if (wait > 0 && wait < remaining(runtime))
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    else if (wait > 0) break;
     if (runtime.yieldAtDeadline && remaining(runtime) <= 0) break;
     const context = await openBatchContext(origin, items, runtime, results);
     if (!context) continue;
     try {
-      for (const target of items) {
+      for (const [index, target] of items.entries()) {
         if (remaining(runtime) <= 0) {
           if (runtime.yieldAtDeadline) break;
           throw new Error('Run deadline reached; completed checks/events remain durable');
         }
         let result: R;
         let timedOut = false;
+        const controller = new AbortController();
         try {
-          const inspection = runtime.inspect(context, target);
+          const inspection = runtime.inspect(context, target, controller.signal, attempt);
           result = runtime.targetBudgetMs
             ? await bounded(
                 inspection,
@@ -36,11 +44,26 @@ export async function runTargetBatch<
             : await inspection;
         } catch (error) {
           timedOut = error instanceof BudgetExceeded;
+          if (timedOut) controller.abort();
           result = runtime.failure(target, error, 'inspection');
+        }
+        const delay = runtime.retryDelay?.(target, result, attempt);
+        if (delay && remaining(runtime) > delay + (runtime.targetBudgetMs ?? 0)) {
+          queue.push({
+            origin,
+            items: items.slice(index),
+            attempt: attempt + 1,
+            readyAt: (runtime.now ?? Date.now)() + delay
+          });
+          break;
         }
         await runtime.persist(target, result);
         results.push(result);
-        if (timedOut) break;
+        if (timedOut) {
+          if (index + 1 < items.length)
+            queue.push({ origin, items: items.slice(index + 1), readyAt: 0, attempt: 1 });
+          break;
+        }
       }
     } finally {
       const closing = context.close();
@@ -56,7 +79,8 @@ export async function runTargetBatch<
 
 type BatchRuntime<T, R, C> = {
   open: (origin: string, targets: T[], timeoutMs?: number) => Promise<C>;
-  inspect: (context: C, target: T) => Promise<R>;
+  inspect: (context: C, target: T, signal: AbortSignal, attempt: number) => Promise<R>;
+  retryDelay?: (target: T, result: R, attempt: number) => number | undefined;
   failure: (target: T, error: unknown, stage: 'launch' | 'inspection') => R;
   persist: (target: T, result: R) => Promise<void> | void;
   deadline?: number;
