@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { discussionAdditions } from './discussion.js';
+import { discussionAdditions, discussionEntryText } from './discussion.js';
 import { pageValidity, ruleVersion } from './journal.js';
 import { semanticRowDiff } from './semantic.js';
 
@@ -103,6 +103,7 @@ export interface Signature {
   pixels: string;
 }
 export interface RuleInput {
+  messages?: { id: string; text: string; author?: string; posted?: string | null; link?: string }[];
   value?: string;
   signature?: Signature;
   error?: string;
@@ -134,6 +135,7 @@ export interface RuleAlert {
   fingerprint: string;
   textDiff?: { oldText: string; newText: string; activity?: true };
   discussionLinks?: { kind: 'post' | 'reply'; url: string }[];
+  channelPosts?: { heading: string; text: string; link: string }[];
   rowChanges?: ReturnType<typeof semanticRowDiff>;
 }
 export interface RuleDecision {
@@ -221,10 +223,7 @@ export function ruleDefinitionVersion(rule: MonitorRule) {
   return ruleVersion({ engine: 2, ...semantic });
 }
 
-function inputValue(
-  rule: MonitorRule,
-  evidence: PageEvidence
-): { value?: string; signature?: Signature; error?: string; active?: boolean } {
+function inputValue(rule: MonitorRule, evidence: PageEvidence): RuleInput & { active?: boolean } {
   const input = evidence.inputs[rule.id];
   if (input?.error) return input;
   if (rule.kind === 'mustContainText') {
@@ -264,7 +263,7 @@ function inputValue(
     }
     if (rule.increasingIdAttribute)
       return /^\d+$/u.test(input.value)
-        ? { value: input.value }
+        ? { value: input.value, messages: input.messages }
         : { error: 'Invalid increasing feed ID; baseline retained.' };
     const value = input.value
       .split(/\r?\n/)
@@ -341,12 +340,44 @@ function buildRuleAlert(
     fingerprint: observation.hash
   };
   if (rows) alert.rowChanges = rows;
+  if (
+    previous &&
+    rule.kind === 'visibleTextSnapshot' &&
+    rule.increasingIdAttribute &&
+    input.messages
+  ) {
+    const additions = input.messages.filter((m) => BigInt(m.id) > BigInt(previous.value));
+    alert.observed = additions.length === 1 ? '1 new message' : additions.length + ' new messages';
+    const posts = additions.map((m) => {
+      const timestamp = Date.parse(m.posted ?? '');
+      const time = Number.isFinite(timestamp)
+        ? new Date(timestamp).toLocaleString('de-DE', {
+            timeZone: 'Europe/Berlin',
+            timeZoneName: 'short'
+          })
+        : 'Time unavailable';
+      return {
+        heading: (m.author || 'Author unavailable') + ' — ' + time,
+        text: m.text,
+        link: m.link ?? ''
+      };
+    });
+    if (posts.every((post) => post.link)) alert.channelPosts = posts;
+    alert.textDiff = {
+      oldText: '',
+      newText: alert.channelPosts
+        ? posts.map((p) => [p.heading, p.text, p.link].join('\n')).join('\n\n')
+        : additions.map((m) => m.text).join('\n\n'),
+      activity: true
+    };
+    return alert;
+  }
   if (previous && rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot) {
     const additions = discussionAdditions(text);
     if (additions.length) {
       alert.textDiff = {
         oldText: '',
-        newText: additions.map(({ kind, text }) => `New ${kind}: ${text}`).join('\n\n'),
+        newText: additions.map(discussionEntryText).join('\n\n'),
         activity: true
       };
       const links = additions.flatMap(({ kind, url }) => (url ? [{ kind, url }] : []));
@@ -426,6 +457,27 @@ export function evaluateEvidence(
   });
 }
 
+function consistentFeed(
+  first: RuleInput | undefined,
+  second: RuleInput | undefined,
+  previous?: Observation
+) {
+  if (!first?.messages && !second?.messages) return true;
+  if (!first?.messages || !second?.messages) return false;
+  const prior = previous?.value;
+  const additions = (items: NonNullable<RuleInput['messages']>) =>
+    items.filter((item) => !prior || BigInt(item.id) > BigInt(prior));
+  const a = additions(first.messages),
+    b = additions(second.messages);
+  if (
+    prior &&
+    a.length &&
+    ![first.messages, second.messages].every((rows) => rows.some((row) => row.id === prior))
+  )
+    return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** Same equivalence for readiness, live confirmation and offline replay. Rule A
  * remains usable even when rule B is absent or unstable. */
 export function confirmEvidence(
@@ -445,6 +497,7 @@ export function confirmEvidence(
       b.valid &&
       a.observation &&
       b.observation &&
+      consistentFeed(first.inputs[rule.id], second.inputs[rule.id], baseline[rule.id]) &&
       (a.observation.signature && b.observation.signature
         ? !compareSignatures(a.observation.signature, b.observation.signature, visualOptions(rule))
             .changed

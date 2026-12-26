@@ -1,5 +1,8 @@
 import type { Page } from 'playwright';
 
+import { stableSnapshotText } from '../browser/stableSnapshotText.js';
+
+import { channelWindow, dismissChannelNotices, isDiscordChannel } from './channelCapture.js';
 import { imagesReady, pageValidity } from './journal.js';
 import type { StageObserver } from './pipeline.js';
 import {
@@ -14,6 +17,7 @@ import { semanticSnapshot } from './semantic.js';
 import { maskSignature } from './visual.js';
 
 export interface CaptureOptions {
+  cursors?: Record<string, Observation>;
   readDiscussion?: (page: Page, ruleId: string) => Promise<string>;
   navigate: () => Promise<number | null>;
   authenticate: (url: string, text: string) => string | null;
@@ -45,6 +49,8 @@ class CaptureReadinessError extends Error {}
 class CaptureAuthenticationError extends Error {}
 
 function ruleCaptureFailure(rule: MonitorRule, error: unknown): string {
+  if (error instanceof Error && error.message.startsWith('Channel history gap:'))
+    return 'Channel history gap: last saved message was not reached; cursor retained.';
   if (rule.kind === 'visibleTextSnapshot' && rule.discussionSnapshot && error instanceof Error) {
     const message = error.message;
     if (
@@ -53,6 +59,8 @@ function ruleCaptureFailure(rule: MonitorRule, error: unknown): string {
     )
       return 'Discussion provider rate limit; retry deferred.';
     if (message === 'No due discussion thread could be validated; prior baseline retained')
+      return message;
+    if (/^Discussion checks incomplete: [a-z, -]+; prior baseline retained$/u.test(message))
       return message;
     if (error.name === 'TimeoutError') return 'Discussion index or thread did not finish loading.';
     return 'Discussion reader could not verify the feed or thread.';
@@ -193,6 +201,7 @@ async function captureOnce(
   options: CaptureOptions
 ): Promise<CaptureBundle> {
   status = await settleImages(page, status, options);
+  if (isDiscordChannel(page)) await dismissChannelNotices(page);
   const title = options.title?.(await page.title()) ?? (await page.title());
   // Scoped screenshots can scroll the document and trigger lazy content. Take
   // them before reading text, then require the final full-page PNG to agree.
@@ -218,7 +227,15 @@ async function captureOnce(
     (input) => input.value !== undefined || input.signature !== undefined
   );
   const scopedTextOnly = rules.every((rule) => rule.kind === 'visibleTextSnapshot');
+  if (isDiscordChannel(page)) await dismissChannelNotices(page);
   const screenshot = await page.screenshot({ fullPage: true, animations: 'disabled' });
+  if (
+    isDiscordChannel(page) &&
+    (await page
+      .locator('[role=dialog]:visible,[aria-modal=true]:visible,[role=alertdialog]:visible')
+      .count())
+  )
+    throw new CaptureConsistencyError('Channel dialog appeared during screenshot');
   // Full-page screenshots briefly resize the viewport. Allow the site's resize
   // handlers to restore clipped text before verifying a text-only capture.
   if (scopedTextOnly) await page.waitForTimeout(250);
@@ -291,7 +308,7 @@ export async function runRuleCheck(
   options: CaptureOptions
 ) {
   const prepare = () => preparePage(page, options);
-  const pipelineOptions = { ...options, navigate: prepare };
+  const pipelineOptions = { ...options, navigate: prepare, cursors: baseline };
   const first = await capturePage(page, rules, await prepare(), pipelineOptions);
   options.onStage?.('confirm-change');
   let decisions = evaluateEvidence(rules, first.evidence, baseline),
@@ -410,7 +427,7 @@ async function populateRuleInputs(
         timeout: rule.timeoutMs ?? options.timeoutMs ?? 30000
       });
       if (rule.kind === 'visibleTextSnapshot')
-        evidence.inputs[rule.id] = { value: await readTextSnapshot(page, rule, options) };
+        evidence.inputs[rule.id] = await snapshotInput(page, rule, options);
       else if (rule.kind === 'selectorContentSnapshot')
         evidence.inputs[rule.id] = { value: await semanticSnapshot(locator, rule) };
       else {
@@ -425,6 +442,16 @@ async function populateRuleInputs(
   }
 }
 
+async function snapshotInput(
+  page: Page,
+  rule: Extract<MonitorRule, { kind: 'visibleTextSnapshot' }>,
+  options: CaptureOptions
+) {
+  if (rule.increasingIdAttribute === 'id' && isDiscordChannel(page))
+    return channelWindow(page.locator(rule.selector), options.cursors?.[rule.id]?.value);
+  return { value: await readTextSnapshot(page, rule, options) };
+}
+
 async function readTextSnapshot(
   page: Page,
   rule: Extract<MonitorRule, { kind: 'visibleTextSnapshot' }>,
@@ -436,7 +463,9 @@ async function readTextSnapshot(
     return options.readDiscussion(page, rule.id);
   }
   if (!rule.increasingIdAttribute)
-    return matches.first().innerText({ timeout: options.timeoutMs ?? 30000 });
+    return matches
+      .first()
+      .evaluate(stableSnapshotText, undefined, { timeout: options.timeoutMs ?? 30000 });
   const ids = await matches.evaluateAll(
     (nodes, attribute) =>
       nodes.map((node) => {
@@ -462,7 +491,7 @@ async function verifyTextCapture(
   const inputs: PageEvidence['inputs'] = {};
   for (const rule of rules) {
     try {
-      inputs[rule.id] = { value: await readTextSnapshot(page, rule, options) };
+      inputs[rule.id] = await snapshotInput(page, rule, options);
     } catch {
       inputs[rule.id] = { error: 'Required rule input was not captured.' };
     }
@@ -471,6 +500,8 @@ async function verifyTextCapture(
   const after = evaluateEvidence(rules, { ...evidence, text: final.text, inputs });
   const contentChanged = before.some(
     (decision, index) =>
+      JSON.stringify(evidence.inputs[decision.id]?.messages) !==
+        JSON.stringify(inputs[decision.id]?.messages) ||
       decision.valid !== after[index].valid ||
       decision.observation?.hash !== after[index].observation?.hash
   );

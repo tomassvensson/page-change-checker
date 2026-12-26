@@ -42,7 +42,26 @@ export interface DiscussionDelta {
   baseline: DiscussionBaseline;
 }
 
-export type DiscussionAddition = { kind: 'post' | 'reply'; text: string; url?: string };
+export type DiscussionAddition = {
+  kind: 'post' | 'reply';
+  text: string;
+  url?: string;
+  author?: string;
+  posted?: string;
+};
+
+export function discussionEntryText(entry: DiscussionAddition) {
+  const { kind, text, author, posted } = entry;
+  if (!author && !posted) return `New ${kind}: ${text}`;
+  const timestamp = posted && /T.*(?:Z|[+-]\d\d:\d\d)$/u.test(posted) ? Date.parse(posted) : NaN;
+  const time = Number.isFinite(timestamp)
+    ? new Date(timestamp).toLocaleString('en-GB', {
+        timeZone: 'Europe/Berlin',
+        timeZoneName: 'short'
+      })
+    : posted || 'Posting time unavailable';
+  return `New ${kind}: ${author || 'Author unavailable'} — ${time}\n${text}`;
+}
 
 export function discussionCoverage(snapshot: string): string | undefined {
   const document = snapshot.split('\n')[2];
@@ -56,7 +75,13 @@ export function discussionCoverage(snapshot: string): string | undefined {
     )
   )
     return;
-  return `Discussion coverage: ${Number(discovered)} posts discovered; ${Number(checked)} of ${Number(due)} due threads checked; ${Number(backlog)} still due, including ${Number(incomplete)} incomplete.`;
+  const details = ['known', 'deferred', 'olderDue', 'unresolved']
+    .filter((key) => Number.isSafeInteger(coverage[key]))
+    .map((key) => key + ': ' + String(coverage[key]));
+  return (
+    `Discussion coverage: ${Number(discovered)} posts discovered; ${Number(checked)} of ${Number(due)} due threads checked; ${Number(backlog)} still due, including ${Number(incomplete)} incomplete.` +
+    (details.length ? ' ' + details.join('; ') : '')
+  );
 }
 
 export function safeDiscussionUrl(value: unknown): string | undefined {
@@ -74,12 +99,20 @@ export function discussionAdditions(snapshot: string): DiscussionAddition[] {
   const rows: DiscussionAddition[] = [];
   for (const candidate of parsed.additions as unknown[]) {
     if (!candidate || typeof candidate !== 'object') continue;
-    const { kind, text, url } = candidate as Partial<DiscussionAddition>;
+    const { kind, text, url, author, posted } = candidate as Partial<DiscussionAddition>;
     if ((kind !== 'post' && kind !== 'reply') || typeof text !== 'string') continue;
     const trimmed = text.trim();
     const safeText = trimmed.slice(0, 4000) + (trimmed.length > 4000 ? '…' : '');
     const safeUrl = safeDiscussionUrl(url);
-    rows.push({ kind, text: safeText || '(text unavailable)', ...(safeUrl && { url: safeUrl }) });
+    rows.push({
+      kind,
+      text: safeText || '(text unavailable)',
+      ...(safeUrl && { url: safeUrl }),
+      ...(typeof author === 'string' &&
+        author.trim() && { author: author.trim().replace(/\s+/gu, ' ').slice(0, 160) }),
+      ...(typeof posted === 'string' &&
+        posted.trim() && { posted: posted.trim().replace(/\s+/gu, ' ').slice(0, 80) })
+    });
   }
   return rows;
 }
