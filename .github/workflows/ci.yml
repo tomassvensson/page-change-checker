@@ -157,10 +157,12 @@ jobs:
         env:
           HUSKY: 0
         run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
+      - name: Install Chromium for PostgreSQL CLI checks
+        run: npx playwright install --with-deps chromium
       - name: Exercise PostgreSQL rollback and retry
         env:
           PCC_TEST_PSQL: psql
-        run: npx vitest run tests/integration/monitorPostgres.test.ts
+        run: npx vitest run tests/integration/monitorPostgres.test.ts tests/integration/postgres*.test.ts
 
   docker:
     runs-on: ubuntu-24.04

@@ -1,3 +1,5 @@
 npm run publication:check -- --staged
 npm run verify:static
+# Test fixtures create isolated Git repositories, not children of the staged index.
+unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_PREFIX
 npm test

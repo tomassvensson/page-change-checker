@@ -13,3 +13,6 @@ screenshots/
 *.lock
 *.log
 .env
+.env.*
+*.clixml
+pgpass.conf
