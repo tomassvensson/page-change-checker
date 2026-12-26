@@ -33,7 +33,8 @@ import type { DoctorProbe } from './doctor.js';
 import { EvidenceStore } from './evidence.js';
 import { coverageDegradation } from './health.js';
 import type { ProgressSample } from './history.js';
-import { progressTransaction, progressSchemaMigration, parseActivityIndicator } from './history.js';
+import { progressTransaction, parseActivityIndicator } from './history.js';
+import { initializeHistory, storeProgress } from './historyStore.js';
 import type { BaselineRevision, NavigationAttempt } from './journal.js';
 import { ruleVersion, atomicWrite } from './journal.js';
 import { projectMonitorMail, renderTextChangeDiff, verifyAcceptance } from './mail.js';
@@ -45,6 +46,7 @@ import { renderPeriodSummary, periodSummary } from './period.js';
 import { createStageRecorder, authenticationState } from './pipeline.js';
 import { safePathPart, windowsPowerShell } from './platform.js';
 import { loadLocalAdapter } from './plugins.js';
+import { postgresJournalClient } from './postgresJournalClient.js';
 import { replayRules } from './replay.js';
 import { exportReplayChecks } from './replayExport.js';
 import { writeRuleReplayReport } from './ruleReplayReport.js';
@@ -52,7 +54,6 @@ import { ruleDefinitionVersion, ruleSchema } from './rules.js';
 import type { Observation, PageEvidence, Signature } from './rules.js';
 import {
   extractMetricProgress,
-  sqlLiteral,
   firstVisibleTextMarker,
   dismissCookieConsent,
   finishResult,
@@ -92,7 +93,6 @@ import type {
   MonitorState,
   MonitorResult,
   MonitorEvent,
-  HistoryConnection,
   DailyEmail,
   NavigationOutcome,
   EmailDelivery,
@@ -151,6 +151,15 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   await main();
 
   async function main() {
+    if (args.includes('--initialize-history')) {
+      const connection = historyConnection();
+      if (!connection) throw new Error('Metric history is disabled.');
+      await initializeHistory(
+        postgresJournalClient(connection),
+        localAdapter.rewriteHistorySql?.bind(localAdapter)
+      );
+      return;
+    }
     if (args.includes('--deliver-pending')) {
       const pending = openRuntimeJournal();
       try {
@@ -369,17 +378,20 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     if (connection)
       probes.push({
         name: 'native-postgresql-client-and-server',
-        check: () => {
+        check: async () => {
           const client = execFileSync(connection.psqlPath, ['--version'], {
             encoding: 'utf8',
             windowsHide: true,
             timeout: 10000
           });
           if (!/psql.*18\./i.test(client)) throw new Error('Wrong PostgreSQL client version');
-          const server = runPsql(
-            connection,
-            "SELECT current_setting('server_version_num')||'|'||current_setting('data_directory');",
-            { tuplesOnly: true }
+          const server = (
+            await postgresJournalClient(
+              connection,
+              true
+            )(
+              "SELECT current_setting('server_version_num')||'|'||current_setting('data_directory');"
+            )
           )
             .trim()
             .split('|');
@@ -1006,23 +1018,16 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     const connection = historyConnection();
     if (!connection) return { stored: 0, error: null };
     try {
-      ensureMetricHistorySchema(connection);
+      const execute = postgresJournalClient(connection);
       return await drainHistory(
         journal,
         async (id, payload) => {
           const sample = progressSampleSchema.parse(payload);
-          runPsql(connection, progressTransaction(sample));
-          const events = z
-            .array(z.string())
-            .parse(
-              JSON.parse(
-                runPsql(
-                  connection,
-                  `SELECT coalesce(json_agg(event_type),'[]'::json) FROM metric_progress_events WHERE profile_id=${sqlLiteral(sample.profile)} AND observed_at=${sqlLiteral(sample.observedAt)}::timestamptz;`,
-                  { tuplesOnly: true }
-                ).trim() || '[]'
-              )
-            );
+          const events = await storeProgress(
+            execute,
+            sample,
+            localAdapter.rewriteHistorySql?.bind(localAdapter)
+          );
           if (events.length)
             await journal.addEvent({
               id: `progress:${id}`,
@@ -1038,75 +1043,6 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       await journal.storageAttempt('database-preflight', 'failed', firstLine(errorMessage(error)));
       return { stored: 0, error: errorMessage(error) };
     }
-  }
-
-  function ensureMetricHistorySchema(connection: HistoryConnection) {
-    runPsql(
-      connection,
-      `create table if not exists metric_progress_samples (
-       id bigserial primary key,
-       profile_id text not null,
-       profile_label text not null,
-       observed_at timestamptz not null,
-       value_a integer,
-       value_b integer,
-       source_status text not null,
-       recorded_at timestamptz not null default now(),
-       unique (profile_id, observed_at)
-     );
-     create index if not exists metric_progress_samples_profile_time_idx
-       on metric_progress_samples (profile_id, observed_at);
-     create table if not exists metric_progress_events (
-       id bigserial primary key,
-       profile_id text not null,
-       observed_at timestamptz not null,
-       event_type text not null check (event_type in ('value_a_increased', 'value_b_increased', 'activated')),
-       previous_value_a integer,
-       value_a integer,
-       previous_value_b integer,
-       value_b integer,
-       recorded_at timestamptz not null default now(),
-       unique (profile_id, observed_at, event_type)
-     );
-     create index if not exists metric_progress_events_profile_time_idx
-       on metric_progress_events (profile_id, observed_at);`
-    );
-    runPsql(connection, progressSchemaMigration);
-  }
-
-  function runPsql(
-    connection: HistoryConnection,
-    sql: string,
-    options: { tuplesOnly?: boolean } = {}
-  ) {
-    const args = [
-      '--no-password',
-      '--host',
-      connection.host,
-      '--port',
-      connection.port.toString(),
-      '--username',
-      connection.user,
-      '--dbname',
-      connection.database,
-      '--set',
-      'ON_ERROR_STOP=1',
-      '--command',
-      localAdapter.rewriteHistorySql?.(sql) ?? sql
-    ];
-    if (options.tuplesOnly === true) {
-      args.push('--tuples-only', '--no-align', '--field-separator', '|');
-    }
-    return execFileSync(connection.psqlPath, args, {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 20_000,
-      env: {
-        ...process.env,
-        PGCONNECT_TIMEOUT: String(connection.connectTimeoutSeconds ?? 5)
-      },
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
   }
 
   function changeConfirmationWaitMs(target: MonitorTarget) {

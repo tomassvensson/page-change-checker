@@ -212,6 +212,17 @@ To reset all snapshots (forces a fresh baseline on next run):
 sqlite3 data/page-change-checker.sqlite "UPDATE watch_targets SET last_content = NULL, last_changed = NULL;"
 ```
 
+## Native progress history
+
+Before enabling progress history on a new database or upgrading its schema, run
+`node dist/src/monitor/local.js --monitor-root <private-directory> --initialize-history`
+with the configured table owner's connection. This is a separate, transactional
+setup step. Back up the database first. Routine scans use only SELECT and INSERT
+on the progress tables and USAGE on their sequences. The operational journal
+also needs writes to its own mutable state and delivery tables. Do not give the
+scheduled account superuser privileges. If setup is missing, queued samples stay
+in the journal until storage recovers.
+
 ## Updating config without losing history
 
 Add new URLs or selectors to `config.json`, then re-run seed:

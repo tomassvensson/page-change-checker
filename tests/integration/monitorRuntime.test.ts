@@ -33,6 +33,14 @@ vi.mock('../../src/monitor/platform.js', async (importOriginal) => ({
   ...(await importOriginal<typeof Platform>()),
   windowsPowerShell: () => '/synthetic/powershell'
 }));
+vi.mock('../../src/monitor/postgresJournalClient.js', () => ({
+  postgresJournalClient: () => (sql: string) => {
+    if (stubs.sqlFailure) throw new Error('Synthetic database unavailable');
+    if (sql.includes('server_version_num'))
+      return Promise.resolve('180000|C:\\Synthetic\\PostgreSQL');
+    return Promise.resolve(sql.includes('json_agg') ? '["value_a_increased"]' : '');
+  }
+}));
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof ChildProcess>();
   return {
@@ -40,10 +48,8 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFileSync: vi.fn((file: string, args: string[]) => {
       const command = args.join(' ');
       if (file === 'synthetic-psql') {
-        if (stubs.sqlFailure) throw new Error('Synthetic database unavailable');
         if (command.includes('--version')) return 'psql (PostgreSQL) 18.0';
-        if (command.includes('server_version_num')) return '180000|C:\\Synthetic\\PostgreSQL';
-        return command.includes('json_agg') ? '["value_a_increased"]' : '';
+        throw new Error('History SQL must not be sent on the command line');
       }
       if (command.includes('-CredentialPath')) {
         stubs.credentialReads++;
