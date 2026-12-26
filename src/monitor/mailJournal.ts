@@ -13,6 +13,7 @@ export type MailJournal = AsyncCompatible<
     MonitorJournal,
     | 'unprojectedEvents'
     | 'events'
+    | 'latestEventMarkers'
     | 'hasMail'
     | 'queueHealth'
     | 'storageRecords'
@@ -30,6 +31,7 @@ export function mailFromPostgres({ checks, history, outbox }: PostgresMonitorJou
   return {
     unprojectedEvents: (channel) => checks.unprojectedEvents(channel),
     events: (since, until) => checks.events(since, until),
+    latestEventMarkers: (until) => checks.latestEventMarkers(until),
     hasMail: (id) => outbox.hasMail(id),
     queueHealth: (now) => outbox.queueHealth(now),
     storageRecords: (since, until) => history.storageRecords(since, until),

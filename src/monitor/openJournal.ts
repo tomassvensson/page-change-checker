@@ -19,6 +19,7 @@ type JournalMethods =
   | 'addEvent'
   | 'reportChecks'
   | 'events'
+  | 'latestEventMarkers'
   | 'queueHealth'
   | 'enqueue'
   | 'checks'

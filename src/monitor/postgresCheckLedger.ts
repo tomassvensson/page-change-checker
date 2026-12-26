@@ -1,4 +1,4 @@
-import type { BaselineRevision, CheckRecord, ContentEvent } from './journal.js';
+import type { BaselineRevision, CheckRecord, ContentEvent, EventMarker } from './journal.js';
 import type { JournalSql } from './postgresJournalSql.js';
 import {
   journalJson as json,
@@ -56,12 +56,20 @@ export class PostgresCheckLedger {
     await this.execute(this.eventInsert([event]) + ';');
   }
 
+  /** One timestamp per target and event kind, independent of evidence size. */
+  async latestEventMarkers(until: string): Promise<EventMarker[]> {
+    const output = await this.execute(`SELECT COALESCE(json_agg(marker),'[]'::json)
+      FROM (SELECT target,kind,max(at) AS at FROM ${this.namespace}.monitor_events
+        WHERE at < ${text(until)} AND kind IN ('progress','content') GROUP BY target,kind) marker;`);
+    return JSON.parse(output) as EventMarker[];
+  }
+
   async events(since: string, until: string): Promise<ContentEvent[]> {
     return this.readEvents(`e.at >= ${text(since)} AND e.at < ${text(until)}`);
   }
 
   async unprojectedEvents(channel = 'email'): Promise<ContentEvent[]> {
-    return this.readEvents(`NOT EXISTS (
+    return this.readEvents(`e.kind='content' AND NOT EXISTS (
       SELECT 1 FROM ${this.namespace}.monitor_routes AS r
       WHERE r.event=e.id AND r.channel=${text(channel)}
     )`);

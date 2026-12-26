@@ -1,5 +1,5 @@
 import { dailyDiagnostics, dayKey } from './journal.js';
-import type { CheckRecord, ContentEvent } from './journal.js';
+import type { CheckRecord, ContentEvent, EventMarker } from './journal.js';
 
 export interface PeriodTarget {
   id: string;
@@ -73,7 +73,7 @@ export function periodSummary(
   checks: CheckRecord[],
   since: string,
   until: string,
-  events: ContentEvent[] = []
+  events: (EventMarker | ContentEvent)[] = []
 ) {
   const inPeriod = checks.filter((c) => c.endedAt >= since && c.endedAt < until);
   const diagnostics = dailyDiagnostics(

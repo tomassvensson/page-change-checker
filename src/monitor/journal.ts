@@ -40,6 +40,7 @@ export interface ContentEvent {
   kind: 'content' | 'progress' | 'health';
   payload: unknown;
 }
+export type EventMarker = Pick<ContentEvent, 'target' | 'at' | 'kind'>;
 
 export interface BaselineRevision {
   target: string;
@@ -222,7 +223,7 @@ export class MonitorJournal {
     return (
       this.db
         .prepare(
-          `SELECT e.* FROM monitor_events e WHERE NOT EXISTS
+          `SELECT e.* FROM monitor_events e WHERE e.kind='content' AND NOT EXISTS
       (SELECT 1 FROM monitor_routes r WHERE r.event=e.id AND r.channel=?) ORDER BY e.at,e.id`
         )
         .all(channel) as {
@@ -424,6 +425,15 @@ export class MonitorJournal {
         return row.delivered;
     }
     return null;
+  }
+
+  latestEventMarkers(until: string): EventMarker[] {
+    return this.db
+      .prepare(
+        `SELECT target,kind,max(at) AS at FROM monitor_events
+      WHERE at < ? AND kind IN ('progress','content') GROUP BY target,kind`
+      )
+      .all(until) as EventMarker[];
   }
 
   events(since: string, until: string): ContentEvent[] {
