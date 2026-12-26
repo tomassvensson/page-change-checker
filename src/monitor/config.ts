@@ -16,6 +16,10 @@ const targetSchema = z.strictObject({
   enabled: z.boolean().optional(),
   adapterKey: z.string().optional(),
   browserChannel: z.string().optional(),
+  browserLocale: z
+    .string()
+    .regex(/^[a-z]{2}-[A-Z]{2}$/u)
+    .optional(),
   profileDirectoryName: z
     .string()
     .regex(/^[a-zA-Z0-9_-]+$/)

@@ -14,9 +14,6 @@ import { hostname } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import nodemailer from 'nodemailer';
-import type { Transporter } from 'nodemailer';
-import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 import { chromium } from 'playwright';
 import type { BrowserContext, Page, Locator } from 'playwright';
 import { z } from 'zod';
@@ -102,6 +99,7 @@ import type {
   ReportContext
 } from './runtimeTypes.js';
 import { createWebsiteAdapter } from './sites.js';
+import { monitorTransport } from './smtp.js';
 
 function writeJson(path: string, value: unknown) {
   atomicWrite(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -153,6 +151,23 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   await main();
 
   async function main() {
+    if (args.includes('--deliver-pending')) {
+      const pending = openRuntimeJournal();
+      try {
+        const outcome = await drainMonitorMail(pending);
+        console.log(
+          JSON.stringify({
+            sent: outcome.sent,
+            quarantined: outcome.quarantined,
+            deferred: outcome.deferred
+          })
+        );
+        if (outcome.errors.length) process.exitCode = 1;
+      } finally {
+        await pending.close();
+      }
+      return;
+    }
     if (args.includes('--self-test')) {
       execFileSync(
         process.execPath,
@@ -341,16 +356,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
             email.smtp.credentialFile,
             'SMTP credential unreadable'
           );
-          const transport = nodemailer.createTransport({
-            host: email.smtp.host,
-            port: email.smtp.port,
-            secure: email.smtp.secure,
-            requireTLS: !email.smtp.secure,
-            auth: { user: credential.user, pass: credential.password },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-          });
+          const transport = monitorTransport(email.smtp, credential);
           try {
             await transport.verify();
             return 'TLS and SMTP authentication succeeded; no message sent';
@@ -396,7 +402,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     mkdirSync(profileDir, { recursive: true });
     const context = await chromium.launchPersistentContext(profileDir, {
       headless: false,
-      locale: 'de-DE',
+      locale: target.browserLocale ?? 'de-DE',
       timezoneId: 'Europe/Berlin',
       viewport: { width: 1400, height: 1000 }
     });
@@ -427,7 +433,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     });
     try {
       const context = await browser.newContext({
-        locale: 'de-DE',
+        locale: target.browserLocale ?? 'de-DE',
         timezoneId: 'Europe/Berlin',
         viewport: { width: 1400, height: 1000 }
       });
@@ -472,6 +478,9 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     const phase = (name: string) =>
       console.log(`[monitor] ${name} (+${Math.round((Date.now() - checkedAt.getTime()) / 1000)}s)`);
     const runId = `${checkedAt.toISOString()}-${process.pid}`;
+    // Delivery must not depend on a working scanner, report renderer or history query.
+    const queued = await drainMonitorMail(journal);
+    if (queued.errors.length) phase('pending delivery deferred');
     const previousState = readState();
     await journal.registerTargets(
       settings.targets
@@ -526,14 +535,34 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
             timeout: timeoutMs ?? 60000,
             ...(channel ? { channel } : {}),
             headless: settings.headless !== false,
-            locale: 'de-DE',
+            locale: targets[0].browserLocale ?? 'de-DE',
             timezoneId: 'Europe/Berlin',
             viewport: { width: 1400, height: 1000 }
           });
           context.setDefaultTimeout(Number(settings.navigationTimeoutMs ?? 60000));
           return context;
         },
-        inspect: (context, target) => inspectTarget(context, target, checkedAt, previousState),
+        inspect: async (context, target, signal, attempt) => {
+          const scoped = target.autoLogin
+            ? { ...target, autoLogin: { ...target.autoLogin, maxAttempts: 1 } }
+            : target;
+          const result = await inspectTarget(context, scoped, checkedAt, previousState, signal);
+          if (attempt > 1 && target.autoLogin) {
+            result.retries += attempt - 1;
+            result.notes.push('Authentication retried in a fresh browser session.');
+          }
+          return result;
+        },
+        retryDelay: (target, result, attempt) => {
+          const login = target.autoLogin;
+          if (
+            login &&
+            attempt < (login.maxAttempts ?? 3) &&
+            /^Login (failed|did not complete)/u.test(result.error ?? '')
+          )
+            return login.retryDelayMs ?? 180000;
+          return undefined;
+        },
         failure: (target, error, stage) => {
           if (stage === 'inspection')
             return errorResult(target, checkedAt, 'Inspection failed: ' + errorMessage(error));
@@ -584,7 +613,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       await journal.metrics(new Date(Date.now() - 86400000).toISOString(), until)
     );
 
-    let reportPath = await writeReport(results, checkedAt, null, { skippedTargets });
+    let reportPath = join(reportsDir, 'latest.html');
+    try {
+      reportPath = await writeReport(results, checkedAt, null, { skippedTargets });
+    } catch {
+      phase('local report unavailable; continuing email projection');
+    }
     for (const result of results) {
       result.stages ??= [];
       createStageRecorder(result.stages)('notify');
@@ -739,10 +773,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     context: BrowserContext,
     target: MonitorTarget,
     checkedAt: Date,
-    previousState: MonitorState
+    previousState: MonitorState,
+    signal?: AbortSignal
   ): Promise<MonitorResult> {
     const saved = previousState.targets?.[target.id];
     const { prior, previousSignature } = await readBaseline(target);
+    signal?.throwIfAborted();
     const result: MonitorResult = {
       id: target.id,
       label: target.label,
@@ -773,6 +809,11 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       storageResult: 'not-required'
     };
     const page = await context.newPage();
+    const cancel = () => {
+      void page.close().catch(() => undefined);
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
     const activityObserver = createActivityObserver(page, target);
     const policy = localAdapter.policy(target);
     const adapter = createWebsiteAdapter(
@@ -833,6 +874,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         confirmationWaitMs: changeConfirmationWaitMs(target)
       });
       const { evidence, firstEvidence, screenshot, signature, decisions } = outcome;
+      signal?.throwIfAborted();
       Object.assign(result, {
         finalUrl: evidence.finalUrl,
         title: evidence.title,
@@ -858,11 +900,8 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         const summary = snapshot?.split('\n')[1];
         const coverage = snapshot && discussionCoverage(snapshot);
         if (coverage) result.notes.push(coverage);
-        const incomplete = summary?.match(/; (\d+) incomplete thread checks$/u)?.[1];
-        if (incomplete)
-          result.warnings.push(
-            `${incomplete} discussion thread checks were incomplete and will be retried.`
-          );
+        const incomplete = summary?.match(/; (\d+ incomplete thread checks(?:[: a-z,-]+)?)$/u)?.[1];
+        if (incomplete) result.warnings.push(`${incomplete}; affected threads will be retried.`);
       }
       result.notes.push(
         ...decisions
@@ -890,8 +929,10 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       await populateMetricValues(page, target, result, evidence, activityObserver);
       result.status = captureStatus(outcome.changed, outcome.confirmedAll, result.warnings);
     } catch (error) {
+      signal?.throwIfAborted();
       await captureFailure(page, target, result, saved, error, adapter);
     } finally {
+      signal?.removeEventListener('abort', cancel);
       activityObserver?.close();
       await page.close().catch(() => undefined);
     }
@@ -1227,7 +1268,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
               ),
               readState().dailyJournalCutoff ?? new Date(Date.now() - 86400000).toISOString(),
               new Date().toISOString(),
-              await journal.events('1970-01-01', new Date().toISOString())
+              await journal.latestEventMarkers(new Date().toISOString())
             ),
             new Date().toISOString()
           )
@@ -1429,7 +1470,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   async function drainMonitorMail(targetJournal: RuntimeJournal) {
     const email = settings.dailyEmail;
     if (!email?.enabled) return { sent: 0, quarantined: 0, deferred: 0, errors: [] };
-    let transporter: Transporter<SMTPTransport.SentMessageInfo> | undefined;
+    let transporter: ReturnType<typeof monitorTransport> | undefined;
     const getTransport = () => {
       if (transporter) return transporter;
       validateEmailSettings(email);
@@ -1437,18 +1478,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         email.smtp.credentialFile,
         'Encrypted SMTP credential unavailable.'
       );
-      transporter = nodemailer.createTransport({
-        host: email.smtp.host,
-        port: email.smtp.port,
-        secure: email.smtp.secure,
-        requireTLS: !email.smtp.secure,
-        auth: { user: credential.user, pass: credential.password },
-        connectionTimeout: 15000,
-        greetingTimeout: 15000,
-        socketTimeout: 30000,
-        disableFileAccess: true,
-        disableUrlAccess: true
-      });
+      transporter = monitorTransport(email.smtp, credential);
       return transporter;
     };
     try {
@@ -1515,6 +1545,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       cutoff
     );
     await projectMonitorMail(journal, {
+      additionalFailures: localAdapter.additionalFailures,
       targets: settings.targets
         .filter((t) => t.enabled !== false)
         .map((t) => ({
@@ -1553,9 +1584,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       const email = settings.dailyEmail;
       if (!email?.enabled) throw new Error('Daily email is not configured.');
       const day = berlinDateKey(new Date());
+      const incident = createHash('sha256')
+        .update(message.replaceAll(/\d+(?:\.\d+)?/gu, '#'))
+        .digest('hex')
+        .slice(0, 16);
       for (const recipient of email.to)
         await healthJournal.enqueue(
-          `health:${day}:${createHash('sha256').update(recipient).digest('hex').slice(0, 16)}`,
+          `health:${day}:${incident}:${createHash('sha256').update(recipient).digest('hex').slice(0, 16)}`,
           {
             recipient,
             subject: `${email.subjectPrefix} — monitor health warning — ${day}`,
@@ -1767,7 +1802,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       {
         headless: true,
         ...(target.browserChannel ? { channel: target.browserChannel } : {}),
-        locale: 'de-DE',
+        locale: target.browserLocale ?? 'de-DE',
         timezoneId: 'Europe/Berlin',
         viewport: { width: 1400, height: 1000 }
       }
@@ -1957,7 +1992,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     historyError: string | null,
     earlyError: string | null
   ) {
-    for (const event of await journal.events('1970-01-01', new Date().toISOString())) {
+    for (const event of await journal.latestEventMarkers(new Date().toISOString())) {
       const targetState = nextState.targets[event.target];
       if (
         event.kind === 'progress' &&

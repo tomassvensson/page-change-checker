@@ -9,6 +9,7 @@ import type { AdapterPolicy } from './sites.js';
 
 /** Trusted operator-supplied code only. Pages cannot select or download modules. */
 export interface LocalAdapterModule {
+  additionalFailures?(this: void): string[] | Promise<string[]>;
   policy(target: MonitorTarget): AdapterPolicy;
   rewriteHistorySql?(sql: string): string;
   normalizeActivityPayload?(this: void, record: unknown): unknown;
@@ -18,6 +19,7 @@ const moduleSchema = z.custom<LocalAdapterModule>((value: unknown) => {
   const data = value as Record<string, unknown>;
   return (
     typeof data.policy === 'function' &&
+    (data.additionalFailures === undefined || typeof data.additionalFailures === 'function') &&
     (data.rewriteHistorySql === undefined || typeof data.rewriteHistorySql === 'function') &&
     (data.normalizeActivityPayload === undefined ||
       typeof data.normalizeActivityPayload === 'function')

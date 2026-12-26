@@ -59,6 +59,7 @@ export interface EvidenceResult {
     observed: string;
     textDiff?: { oldText: string | null; newText: string; activity?: true };
     discussionLinks?: { kind: 'post' | 'reply'; url: string }[];
+    channelPosts?: { heading: string; text: string; link: string }[];
     rowChanges?: unknown;
   }[];
   screenshotPath?: string | null;
@@ -140,7 +141,45 @@ export function renderTextChangeDiff(oldText: string | null | undefined, newText
 
 /** Shared production email assembly: recovered events, complete coverage, frozen
  * labelled inline evidence and one independently acknowledged recipient each. */
+async function renderUnresolved(
+  rows: ReturnType<typeof periodSummary>,
+  additional?: MailProjectionOptions['additionalFailures']
+) {
+  const issues = rows
+    .filter((row) => ['failed', 'incomplete', 'stale'].includes(row.currentStatus))
+    .map((row) => {
+      const reason =
+        row.currentStatus === 'stale'
+          ? 'Check overdue'
+          : row.currentMessages.join('; ').split('\n')[0].slice(0, 240) || row.currentStatus;
+      const last = row.lastSuccess
+        ? new Date(row.lastSuccess).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }) +
+          ' Berlin'
+        : 'none in reporting history';
+      return row.label + ' — ' + reason + '. Last success: ' + last;
+    });
+  let unavailable = '';
+  try {
+    issues.push(...((await additional?.()) ?? []));
+  } catch {
+    unavailable = 'Additional checker status unavailable.';
+  }
+  if (!issues.length && !unavailable) return { text: '', html: '' };
+  const title = 'Unresolved checks (' + issues.length + ')';
+  return {
+    text: [title, ...issues, unavailable].filter(Boolean).join('\n'),
+    html:
+      '<h2>' +
+      title +
+      '</h2><ul>' +
+      issues.map((issue) => '<li>' + escape(issue) + '</li>').join('') +
+      '</ul>' +
+      (unavailable ? '<p>' + unavailable + '</p>' : '')
+  };
+}
+
 type MailProjectionOptions = {
+  additionalFailures?: () => string[] | Promise<string[]>;
   targets: PeriodTarget[];
   checks: CheckRecord[];
   recipients: string[];
@@ -194,7 +233,7 @@ async function projectMailBatch(
     options.checks,
     options.since,
     options.now,
-    await journal.events('1970-01-01', options.now)
+    await journal.latestEventMarkers(options.now)
   );
   const diagnostics = options.dailyDate
     ? dailyDiagnostics(options.checks, options.now)
@@ -231,6 +270,7 @@ async function projectMailBatch(
         a.textDiff
           ? [
               a.textDiff.activity ? a.observed : '',
+              a.textDiff.activity && !a.channelPosts ? 'New posts and replies' : '',
               renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).text,
               ...discussionLinks(a).map(({ kind, url }) => `Open ${kind}: ${url}`)
             ]
@@ -242,18 +282,34 @@ async function projectMailBatch(
   const conditionHtml = (result: EvidenceResult) =>
     (result.alerts ?? [])
       .map((a) =>
-        a.textDiff
-          ? (a.textDiff.activity ? `<p>${escape(a.observed)}</p>` : '') +
-            renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).html +
-            discussionLinks(a)
-              .map(
-                ({ kind, url }) => `<p><a href="${escape(url)}">Open new ${escape(kind)}</a></p>`
-              )
-              .join('')
-          : `<pre>${escape(describeAlert(a))}</pre>`
+        a.channelPosts?.length
+          ? a.channelPosts
+              .map((post) => {
+                const link =
+                  /^https:\/\/discord\.com\/channels\/\d+\/\d+\/\d+$/u.test(post.link) &&
+                  post.link.startsWith(result.url.replace(/\/$/u, '') + '/')
+                    ? `<a href="${escape(post.link)}">Open message in Discord</a>`
+                    : '';
+                return `<p><strong>${escape(post.heading)}</strong></p>${renderTextChangeDiff('', post.text).html}${link}`;
+              })
+              .join('<hr>')
+          : a.textDiff
+            ? (a.textDiff.activity
+                ? `<p>${escape(a.observed)}</p><h3>New posts and replies</h3>`
+                : '') +
+              renderTextChangeDiff(a.textDiff.oldText, a.textDiff.newText).html +
+              discussionLinks(a)
+                .map(
+                  ({ kind, url }) => `<p><a href="${escape(url)}">Open new ${escape(kind)}</a></p>`
+                )
+                .join('')
+            : `<pre>${escape(describeAlert(a))}</pre>`
       )
       .join('');
   const overview = renderReportOverview(summaries);
+  const unresolved = options.dailyDate
+    ? await renderUnresolved(summaries, options.additionalFailures)
+    : { html: '', text: '' };
   const sections = selected.map((result) => {
     const changed = isContentChange(result);
     const summary = summaries.find((r) => r.id === result.id);
@@ -355,7 +411,7 @@ async function projectMailBatch(
           new Date(Date.parse(options.now) - 36 * 3600000).toISOString(),
           options.now
         ));
-      const html = `<html><body>${heading ? `<h1>${escape(heading)}</h1>` : ''}${overview.html}${details}${fullCoverage ? coverageHtml : ''}${diagnosticDetails}</body></html>`;
+      const html = `<html><body>${heading ? `<h1>${escape(heading)}</h1>` : ''}${unresolved.html}${overview.html}${details}${fullCoverage ? coverageHtml : ''}${diagnosticDetails}</body></html>`;
       let portableHtml = html;
       for (const image of attachments)
         portableHtml = portableHtml.replaceAll(
@@ -371,6 +427,7 @@ async function projectMailBatch(
           portableHtml,
           text: [
             heading,
+            unresolved.text,
             overview.text,
             detailsText,
             fullCoverage ? coverageText : '',

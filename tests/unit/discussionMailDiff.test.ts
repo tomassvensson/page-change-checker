@@ -1,3 +1,7 @@
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { expect, it } from 'vitest';
 
 import { MonitorJournal } from '../../src/monitor/journal.js';
@@ -37,6 +41,12 @@ it('colors confirmed discussion additions without exposing prior posts, IDs, or 
       { kind: 'post', text: 'New article' },
       {
         kind: 'reply',
+        text: 'A new comment',
+        author: 'A <reader>',
+        posted: '2026-01-02T10:12:34Z'
+      },
+      {
+        kind: 'reply',
         text: '<em>actual reply</em>',
         url: 'https://feed.example.test/thread#reply'
       }
@@ -45,13 +55,13 @@ it('colors confirmed discussion additions without exposing prior posts, IDs, or 
   const baseline = acceptedObservations(confirmEvidence([rule], first, first));
   const decision = confirmEvidence([rule], second, second, baseline)[0];
   expect(decision.changed).toBe(true);
-  expect(decision.alert?.textDiff).toEqual({
-    oldText: '',
-    newText: 'New post: New article\n\nNew reply: <em>actual reply</em>',
-    activity: true
-  });
+  expect(decision.alert?.textDiff?.newText).toContain('New reply: A <reader> — ');
+  expect(decision.alert?.textDiff?.newText).toContain('11:12:34');
 
   const journal = new MonitorJournal(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'discussion-mail-'));
+  const screenshotPath = join(dir, 'capture.png');
+  writeFileSync(screenshotPath, Buffer.from('PNG'));
   try {
     journal.addEvent({
       id: 'example-event',
@@ -64,6 +74,7 @@ it('colors confirmed discussion additions without exposing prior posts, IDs, or 
         status: 'alert',
         checkedAt: at,
         text: second.text,
+        screenshotPath,
         alerts: [decision.alert]
       }
     });
@@ -80,7 +91,14 @@ it('colors confirmed discussion additions without exposing prior posts, IDs, or 
     ).toBe(1);
     const mail = JSON.parse(journal.pending()[0].payload) as FrozenMail;
     expect(mail.html).toContain('background:#dcfce7');
+    expect(mail.html).toContain('A &lt;reader&gt;');
+    expect(mail.text).toContain('A new comment');
     expect(mail.html).toContain('+ New reply: &lt;em&gt;actual reply&lt;/em&gt;');
+    for (const body of [mail.html, mail.portableHtml]) {
+      expect(body).toContain('<h3>New posts and replies</h3>');
+      expect(body).toContain('Original screenshot');
+      expect(body.indexOf('+ New reply:')).toBeLessThan(body.indexOf('Original screenshot'));
+    }
     expect(mail.html).toContain(
       '<a href="https://feed.example.test/thread#reply">Open new reply</a>'
     );
@@ -91,5 +109,7 @@ it('colors confirmed discussion additions without exposing prior posts, IDs, or 
     expect(mail.text).toContain('+ New post: New article');
   } finally {
     journal.close();
+    unlinkSync(screenshotPath);
+    rmdirSync(dir);
   }
 });

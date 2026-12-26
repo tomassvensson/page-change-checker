@@ -115,6 +115,16 @@ it.each([false, true])(
         sendEvents: true
       });
       const mail = JSON.parse(journal.pending()[0].payload) as FrozenMail;
+      if (recovered) {
+        expect(mail.html).not.toContain('Unresolved checks');
+        expect(mail.text).not.toContain('Unresolved checks');
+      } else {
+        expect(mail.html).toContain('<h2>Unresolved checks (1)</h2>');
+        expect(mail.html.indexOf('Example — Offline')).toBeLessThan(
+          mail.html.indexOf('Current monitor status')
+        );
+        expect(mail.text).toMatch(/^Unresolved checks \(1\)\nExample — Offline/);
+      }
       expect(mail.html).toContain(
         recovered
           ? 'Historical diagnostic screenshot — recovered, no action needed'
