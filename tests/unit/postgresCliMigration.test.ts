@@ -49,3 +49,26 @@ it('plans an atomic legacy CLI import and refuses to discard a notification ledg
     db.close();
   }
 });
+
+it.each([
+  ['ALTER TABLE urls ADD COLUMN extra TEXT', 'table structure'],
+  ['ALTER TABLE urls RENAME COLUMN tags TO other', 'table structure'],
+  ["INSERT INTO urls(url) VALUES (x'ABCD')", 'column value'],
+  ['CREATE TABLE monitor_unknown(id INTEGER)', 'Unsupported'],
+  ["INSERT INTO monitor_checks VALUES(1,'x','a','b',1,200,x'FF')", 'column value']
+])(
+  'rejects incompatible history before touching the destination: %s',
+  async (statement, reason) => {
+    const db = openDatabase(':memory:');
+    const execute = vi.fn(() => Promise.resolve(''));
+    try {
+      new MonitorJournal(db);
+      db.exec(statement);
+      await expect(importLegacyCli(db, 'monitor_cli_test', execute, true)).rejects.toThrow(reason);
+      expect(execute).not.toHaveBeenCalled();
+      expect(db.inTransaction).toBe(false);
+    } finally {
+      db.close();
+    }
+  }
+);

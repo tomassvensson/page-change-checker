@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { chromium } from 'playwright';
 import { expect, it, vi } from 'vitest';
 
 import { acquireFileLock } from '../../src/core/fileLock.js';
@@ -61,6 +62,82 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+it(
+  'requires a fresh login marker, a valid credential path and the requested content after login',
+  { timeout: 60000 },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), 'login-validation-'));
+    const browser = await chromium.launch({ headless: true });
+    const launch = vi.spyOn(chromium, 'launch').mockResolvedValue(browser);
+    const close = vi.spyOn(browser, 'close').mockResolvedValue(undefined);
+    const freshContext = browser.newContext.bind(browser);
+    let login = true;
+    let after = '<main>Account</main>';
+    const form =
+      '<b>Login</b><input id="user"><input type="password"><button id="submit" onclick="document.body.innerText=\'Signed in\'">Submit</button><button onclick="this.remove()">Accept all</button>';
+    vi.spyOn(browser, 'newContext').mockImplementation(async (options) => {
+      const context = await freshContext(options);
+      let first = true;
+      await context.route('**/*', async (route) => {
+        const body = first && login ? form : after;
+        first = false;
+        await route.fulfill({ contentType: 'text/html', body });
+      });
+      return context;
+    });
+    const check = (credentialFile = 'synthetic.xml') => {
+      const target = {
+        id: 'test',
+        label: 'Example',
+        url: 'https://example.test/',
+        authenticationRequired: true,
+        authCheck: { loggedOutTextContains: ['Login'] },
+        autoLogin: {
+          credentialFile,
+          usernameSelector: '#user',
+          passwordSelector: 'input[type=password]',
+          submitSelector: '#submit',
+          maxAttempts: 1,
+          timeoutMs: 3000
+        },
+        rules: [{ id: 'text', kind: 'visibleTextSnapshot', selector: 'main', message: 'Changed' }]
+      };
+      writeFileSync(
+        join(root, 'settings.json'),
+        JSON.stringify({
+          intervalMinutes: 30,
+          headless: true,
+          defaultSettleMs: 1,
+          requiredElementTimeoutMs: 200,
+          targets: [target]
+        })
+      );
+      return runLocalMonitor(root, ['--test-login']);
+    };
+    try {
+      writeFileSync(join(root, 'synthetic.xml'), 'synthetic');
+      const reads = stubs.credentialReads;
+      await expect(check('../outside.xml')).rejects.toThrow('credential values omitted');
+      expect(stubs.credentialReads).toBe(reads);
+      await expect(check()).resolves.toBeUndefined();
+      expect(stubs.credentialReads).toBe(reads + 1);
+      after = '<p>Incomplete</p>';
+      await expect(check()).rejects.toThrow('Required element');
+      after = form;
+      await expect(check()).rejects.toThrow(/login|authentication/i);
+      login = false;
+      after = '<main>Unknown landing page</main>';
+      await expect(check()).rejects.toThrow('logged-out marker');
+      expect(close).toHaveBeenCalledTimes(5);
+    } finally {
+      launch.mockRestore();
+      close.mockRestore();
+      await browser.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+);
+
 it('fails closed on invalid commands, missing credentials/configuration and corrupted saved state without opening a browser', async () => {
   const root = mkdtempSync(join(tmpdir(), 'typed-command-errors-'));
   const settings = {
@@ -80,10 +157,13 @@ it('fails closed on invalid commands, missing credentials/configuration and corr
   const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   try {
     save();
+    await expect(runLocalMonitor(root, ['--initialize-history'])).rejects.toThrow('disabled');
+    await runLocalMonitor(root, ['--deliver-pending']);
     for (const args of [
       ['--dry-run-target', 'unknown'],
       ['--replay-rules'],
       ['--replay-summary-only'],
+      ['--replay-target', 'unknown'],
       ['--login']
     ]) {
       await runLocalMonitor(root, args);
@@ -98,6 +178,12 @@ it('fails closed on invalid commands, missing credentials/configuration and corr
     await runLocalMonitor(root, ['--replay-rules', proposed]);
     expect(process.exitCode).toBe(1);
     process.exitCode = previousExitCode;
+    writeFileSync(proposed, JSON.stringify(settings.targets[0].rules));
+    for (const tail of [[], ['unknown']]) {
+      await runLocalMonitor(root, ['--replay-rules', proposed, '--replay-target', ...tail]);
+      expect(process.exitCode).toBe(1);
+      process.exitCode = previousExitCode;
+    }
     await expect(runLocalMonitor(root, ['--test-login'])).rejects.toThrow('No automatic');
     await expect(runLocalMonitor(root, ['--send-health-alert', 'Synthetic'])).rejects.toThrow(
       'not configured'
@@ -169,6 +255,7 @@ it(
     writeFileSync(join(root, 'settings.json'), JSON.stringify(settings));
     try {
       stubs.sendMail.mockClear();
+      await runLocalMonitor(root, ['--initialize-history']);
       await runLocalMonitor(root, []);
       expect(stubs.sendMail).toHaveBeenCalled();
       const credentialReads = stubs.credentialReads;
@@ -209,6 +296,9 @@ it(
       await runLocalMonitor(root, ['--doctor']);
       await runLocalMonitor(root, ['--dry-run-target', 'example']);
       await runLocalMonitor(root, ['--send-health-alert', 'Synthetic health warning']);
+      const sent = stubs.sendMail.mock.calls.length;
+      await runLocalMonitor(root, ['--send-health-alert', 'Synthetic health warning']);
+      expect(stubs.sendMail).toHaveBeenCalledTimes(sent);
       expect(readFileSync(join(root, 'reports', 'dry-run.json'), 'utf8')).toContain('replay');
     } finally {
       stubs.sqlFailure = false;
@@ -297,6 +387,7 @@ it(
         await runLocalMonitor(root, ['--replay-rules', proposed]);
         const detailed = readFileSync(join(root, 'reports', 'rule-replay.json'), 'utf8');
         await runLocalMonitor(root, ['--replay-rules', proposed, '--replay-summary-only']);
+        await runLocalMonitor(root, ['--replay-rules', proposed, '--replay-target', 'example']);
         expect(readFileSync(join(root, 'reports', 'rule-replay.json'), 'utf8')).toBe(detailed);
         expect(readFileSync(join(root, 'reports', 'rule-replay-summary.json'), 'utf8')).toContain(
           '"byTargetAndRule"'

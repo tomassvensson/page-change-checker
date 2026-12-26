@@ -40,3 +40,21 @@ it('plans a rollback-only bulk import with safe UTF-8 framing and writable journ
     db.close();
   }
 });
+
+it.each([
+  ['DROP TABLE monitor_checks', 'Missing source table'],
+  ['ALTER TABLE monitor_checks ADD COLUMN data BLOB', 'column type'],
+  ['DROP TABLE monitor_checks; CREATE TABLE monitor_checks (id INTEGER)', 'primary key'],
+  ["INSERT INTO monitor_outbox(id,created,payload) VALUES('id','now',x'ABCD')", 'source value']
+])('aborts the snapshot on corrupt input: %s', (statement, reason) => {
+  const db = new Database(':memory:');
+  try {
+    new MonitorJournal(db);
+    db.exec(statement);
+    const plan = planJournalImport(db, 'monitor_cutover_test', true);
+    expect(() => [...plan.statements()]).toThrow(reason);
+    expect(db.inTransaction).toBe(false);
+  } finally {
+    db.close();
+  }
+});
