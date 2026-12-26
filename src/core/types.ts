@@ -376,6 +376,8 @@ export interface LoginCheckResult {
 }
 
 export interface UrlScrapeResult {
+  /** One run ID across every origin; timestamps are per target. */
+  timing?: { runId: string; startedAt: string; retries: number };
   url: string;
   tags?: string[];
   httpStatus: number | null;

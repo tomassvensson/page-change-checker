@@ -79,14 +79,14 @@ export function describeCliObservation(
   if (result.loginNeeded) authentication = 'unverified';
   return {
     check: {
-      runId: id,
+      runId: result.timing?.runId ?? id,
       target: identity(result.url),
-      startedAt: at,
+      startedAt: result.timing?.startedAt ?? at,
       endedAt: at,
       validated: !result.error && !result.loginNeeded,
       status,
       httpStatus: result.httpStatus,
-      retries: 0,
+      retries: result.timing?.retries ?? 0,
       authentication,
       baselineVersion: 'cli-v2',
       evidenceId: id,

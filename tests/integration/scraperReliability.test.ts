@@ -67,6 +67,7 @@ describe('synthetic browser reliability', () => {
     try {
       const result = await scrapeAll(db, config, resolveUrls(db, config), { dryRun: true });
       expect(result[0].error).toBeNull();
+      expect(result[0].timing?.retries).toBe(1);
       expect(result[0].targets[0].changed).toBe(true);
       expect(db.prepare('SELECT last_content FROM watch_targets').get()).toEqual({
         last_content: 'old'
@@ -105,7 +106,10 @@ describe('synthetic browser reliability', () => {
     config.concurrency.perHost = 2;
     config.concurrency.global = 1;
     try {
-      expect(await scrapeAll(db, config, resolveUrls(db, config))).toHaveLength(2);
+      const results = await scrapeAll(db, config, resolveUrls(db, config));
+      expect(results).toHaveLength(2);
+      expect(results[0].timing?.runId).toBeTruthy();
+      expect(results[0].timing?.runId).toBe(results[1].timing?.runId);
       const controller = new AbortController();
       controller.abort(new Error('stopped'));
       await expect(

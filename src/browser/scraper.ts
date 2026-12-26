@@ -1,4 +1,4 @@
-import { createHash, randomInt } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
@@ -168,7 +168,7 @@ export async function scrapeWithObservationStore(
 
   const globalSem = new Semaphore(config.concurrency.global);
   const groupedByOrigin = groupByOrigin(urls);
-  const progress = { current: 0, total: urls.length };
+  const progress = { current: 0, total: urls.length, runId: logger.runId ?? randomUUID() };
 
   const originResults = await mapWithConcurrency(
     [...groupedByOrigin.values()],
@@ -192,7 +192,7 @@ async function scrapeOriginGroup(
   originUrls: LoadedUrl[],
   globalSem: Semaphore,
   options: ScrapeOptions,
-  progress: { current: number; total: number },
+  progress: { current: number; total: number; runId: string },
   logger: Logger
 ): Promise<UrlScrapeResult[]> {
   const first = originUrls[0];
@@ -246,17 +246,22 @@ async function scrapeOriginGroup(
           url: sanitizeTargetUrl(loadedUrl.url.url)
         });
 
-        let result = await scrapeWithRetry(store, context, config, loadedUrl, options, logger);
+        const timing = { runId: progress.runId, startedAt: new Date().toISOString(), retries: 0 };
+        const attempt = () =>
+          scrapeWithRetry(store, context, config, loadedUrl, options, logger, timing);
+        let result = await attempt();
 
         if (result.loginNeeded && config.login.interactive) {
           try {
             await waitForInteractiveLogin(context, config, loadedUrl, logger, options.signal);
-            result = await scrapeWithRetry(store, context, config, loadedUrl, options, logger);
+            timing.retries++;
+            result = await attempt();
           } catch (error) {
             throwIfAborted(options.signal);
             result = failureResult(loadedUrl, error, result.httpStatus, options, true);
           }
         }
+        result.timing = timing;
         if (!options.dryRun && (result.error || result.loginNeeded))
           await store.recordDiagnostic(result);
         return result;
@@ -276,7 +281,8 @@ async function scrapeWithRetry(
   config: AppConfig,
   loadedUrl: LoadedUrl,
   options: ScrapeOptions,
-  logger: Logger
+  logger: Logger,
+  timing: NonNullable<UrlScrapeResult['timing']>
 ): Promise<UrlScrapeResult> {
   let lastError: unknown;
   let lastHttpStatus: number | null = null;
@@ -284,7 +290,8 @@ async function scrapeWithRetry(
   for (let attempt = 1; attempt <= config.retry.maxAttempts; attempt++) {
     throwIfAborted(options.signal);
     try {
-      return await scrapeOne(store, context, config, loadedUrl, options, logger);
+      if (attempt > 1) timing.retries++;
+      return await scrapeOne(store, context, config, loadedUrl, options, logger, timing);
     } catch (error) {
       throwIfAborted(options.signal);
       lastError = error;
@@ -317,7 +324,8 @@ async function scrapeOne(
   config: AppConfig,
   loadedUrl: LoadedUrl,
   options: ScrapeOptions,
-  logger: Logger
+  logger: Logger,
+  timing: NonNullable<UrlScrapeResult['timing']>
 ): Promise<UrlScrapeResult> {
   throwIfAborted(options.signal);
   const page = await context.newPage();
@@ -386,6 +394,7 @@ async function scrapeOne(
       );
 
       const result: UrlScrapeResult = {
+        timing,
         url: loadedUrl.url.url,
         tags: loadedUrl.tags,
         httpStatus,
