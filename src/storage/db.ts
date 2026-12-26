@@ -92,6 +92,16 @@ export function backupDatabase(db: SqliteDatabase, path: string): string {
   return dest;
 }
 
+/** Preview never initializes or migrates an operator's database. */
+export function openPreviewDatabase(path: string): SqliteDatabase {
+  const db =
+    path !== ':memory:' && existsSync(path)
+      ? new Database(path, { readonly: true, fileMustExist: true })
+      : openDatabase(':memory:');
+  db.pragma('query_only = ON');
+  return db;
+}
+
 export function openDatabase(path: string): SqliteDatabase {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new Database(path);

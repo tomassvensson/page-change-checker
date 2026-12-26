@@ -10,7 +10,7 @@ import { PostgresOutbox } from '../monitor/postgresOutbox.js';
 import type { CliDeliveryJournal } from '../notifications/durable.js';
 import { describeCliObservation, recordCliObservation } from '../notifications/durable.js';
 
-import { openDatabase, resolveUrls, seedFromConfig } from './db.js';
+import { openDatabase, openPreviewDatabase, resolveUrls, seedFromConfig } from './db.js';
 import type { ObservationStore } from './observationStore.js';
 import { sqliteObservationStore } from './observationStore.js';
 import { setupPostgresCliSchema } from './postgresCliSchema.js';
@@ -40,7 +40,9 @@ export interface CliStorage {
 export function openCliStorage(config: AppConfig, readOnly = false): CliStorage {
   const backend = config.databaseBackend;
   if (backend?.type !== 'postgres') {
-    const db = openDatabase(config.databasePath);
+    const db = readOnly
+      ? openPreviewDatabase(config.databasePath)
+      : openDatabase(config.databasePath);
     try {
       const notifications = readOnly ? undefined : config.notifications;
       const journal = notifications ? new MonitorJournal(db) : null;
@@ -52,7 +54,10 @@ export function openCliStorage(config: AppConfig, readOnly = false): CliStorage 
             : undefined
         ),
         delivery: journal,
-        seed: () => seedFromConfig(db, config),
+        seed: () => {
+          if (readOnly) throw new Error('Cannot seed a read-only SQLite connection');
+          return seedFromConfig(db, config);
+        },
         resolve: (includeUnseeded) => resolveUrls(db, config, { includeUnseeded }),
         close: () => db.close()
       };

@@ -49,10 +49,13 @@ it('seeds SQLite and does not record dry-run diagnostics in the delivery ledger'
     try {
       expect(dryRun.delivery).toBeNull();
       expect(await dryRun.resolve(true)).toHaveLength(1);
+      expect(() => dryRun.seed()).toThrow('read-only');
+      expect(() => dryRun.observations.updateUrlStatus(1, 200)).toThrow();
       await dryRun.observations.recordDiagnostic(diagnostic);
     } finally {
       dryRun.close();
     }
+    expect(existsSync(databasePath)).toBe(false);
     const live = openCliStorage(config);
     try {
       expect(await live.delivery?.unprojectedEvents('cli')).toEqual([]);
@@ -61,6 +64,13 @@ it('seeds SQLite and does not record dry-run diagnostics in the delivery ledger'
       expect(await live.resolve(false)).toHaveLength(1);
     } finally {
       live.close();
+    }
+    const preview = openCliStorage(config, true);
+    try {
+      expect(await preview.resolve(false)).toHaveLength(1);
+      expect(() => preview.observations.updateUrlStatus(1, 200)).toThrow();
+    } finally {
+      preview.close();
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
