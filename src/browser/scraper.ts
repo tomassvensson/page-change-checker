@@ -440,7 +440,7 @@ async function evaluateTargets(
   const updates: ScrapeObservationCommit['targets'] = [];
 
   for (const target of targets) {
-    const read = await readElementContent(page, target);
+    const read = await readElementContent(page, target, true);
     if (!read.exists) {
       throw new SelectorMissingError(target.cssPath, target.elementIndex);
     }

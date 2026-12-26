@@ -1,5 +1,7 @@
 import type { ElementReadResult, ResolvedTarget } from '../core/types.js';
 
+import { stableSnapshotText } from './stableSnapshotText.js';
+
 interface LocatorLike {
   count: () => Promise<number>;
   nth: (index: number) => {
@@ -35,7 +37,8 @@ type ReadableSelector = Pick<
  */
 export async function readElementContent(
   page: PageLike,
-  selector: ReadableSelector
+  selector: ReadableSelector,
+  stabilize = false
 ): Promise<ElementReadResult> {
   // AA: wait for a selector to appear before reading
   if (selector.waitForSelector && page.waitForSelector) {
@@ -60,7 +63,9 @@ export async function readElementContent(
   const content =
     selector.compareMode === 'innerHTML'
       ? await element.evaluate((node) => node.innerHTML)
-      : await element.innerText();
+      : stabilize
+        ? await element.evaluate(stableSnapshotText)
+        : await element.innerText();
 
   // AA: apply extractRegex to pull out a specific capture group.
   const extracted = applyExtractRegex(content, selector.extractRegex ?? null);
