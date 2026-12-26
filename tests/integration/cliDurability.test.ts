@@ -5,6 +5,8 @@ import { scrapeAll } from '../../src/browser/scraper.js';
 import type { NotificationsConfig, UrlScrapeResult } from '../../src/core/types.js';
 import { MonitorJournal } from '../../src/monitor/journal.js';
 import { deliverCliEvents, recordCliObservation } from '../../src/notifications/durable.js';
+import * as mqtt from '../../src/notifications/mqtt.js';
+import * as ntfy from '../../src/notifications/ntfy.js';
 import { openDatabase, resolveUrls } from '../../src/storage/db.js';
 import {
   html,
@@ -32,6 +34,66 @@ const config: NotificationsConfig = {
 };
 afterEach(() => vi.restoreAllMocks());
 describe('CLI durable observation and delivery orchestration', () => {
+  it('routes push and broker events once without persisting destination credentials', async () => {
+    const journal = new MonitorJournal(':memory:');
+    const push = vi.spyOn(ntfy, 'sendNtfy').mockResolvedValue(undefined);
+    const publish = vi.spyOn(mqtt, 'sendMqtt').mockResolvedValue(undefined);
+    const options: NotificationsConfig = {
+      ...config,
+      email: undefined,
+      ntfy: {
+        enabled: true,
+        server: 'https://push.example.test',
+        topic: 'private-topic',
+        token: 'secret-token',
+        priority: 3,
+        tags: []
+      },
+      mqtt: {
+        enabled: true,
+        url: 'mqtts://broker.example.test',
+        topic: 'private-topic',
+        qos: 1,
+        retain: false,
+        password: 'secret-password'
+      }
+    };
+    const network = { allowPrivateAddresses: false, allowedHosts: [] };
+    try {
+      recordCliObservation(
+        journal,
+        {
+          url: 'https://example.test',
+          targets: [
+            {
+              changed: true,
+              cssPath: 'p',
+              elementIndex: 0,
+              compareMode: 'innerText',
+              exists: true,
+              matchCount: 1,
+              oldContent: 'a',
+              newContent: 'b'
+            }
+          ],
+          tags: [],
+          loginChecks: [],
+          error: null,
+          loginNeeded: false,
+          httpStatus: 200,
+          dryRun: false
+        },
+        options
+      );
+      expect(JSON.stringify(journal.unprojectedEvents('cli'))).not.toMatch(/secret-|private-topic/);
+      expect((await deliverCliEvents(journal, options, network)).sent).toBe(2);
+      expect((await deliverCliEvents(journal, options, network)).sent).toBe(0);
+      expect(push).toHaveBeenCalledOnce();
+      expect(publish).toHaveBeenCalledOnce();
+    } finally {
+      journal.close();
+    }
+  });
   it('commits event and baseline together, survives restart and page reversion, then recovers SMTP delivery', async () => {
     let value = 'Changed';
     const server = await startServer((_req, res) =>

@@ -10,11 +10,13 @@ import type { ObservationNotification } from '../storage/observationStore.js';
 
 import { prepareNotificationResults } from './content.js';
 import { sendEmail } from './email.js';
+import { sendMqtt } from './mqtt.js';
+import { sendNtfy } from './ntfy.js';
 import { sendTelegram } from './telegram.js';
 import { sendWebhook } from './webhook.js';
 
 interface Destination {
-  kind: 'email' | 'webhook' | 'telegram';
+  kind: 'email' | 'webhook' | 'telegram' | 'mqtt' | 'ntfy';
   key: string;
   recipient?: string;
 }
@@ -40,6 +42,10 @@ function destinations(config: NotificationsConfig): Destination[] {
     if (hook.enabled) items.push({ kind: 'webhook', key: identity(['webhook', hook.url]) });
   if (config.telegram?.enabled)
     items.push({ kind: 'telegram', key: identity(['telegram', config.telegram.chatId]) });
+  if (config.ntfy?.enabled)
+    items.push({ kind: 'ntfy', key: identity(['ntfy', config.ntfy.server, config.ntfy.topic]) });
+  if (config.mqtt?.enabled)
+    items.push({ kind: 'mqtt', key: identity(['mqtt', config.mqtt.url, config.mqtt.topic]) });
   return items;
 }
 
@@ -158,6 +164,8 @@ export async function deliverCliEvents(
     }
     if (d.kind === 'telegram' && config.telegram)
       await sendTelegram(payload.results, config.telegram, options);
+    if (d.kind === 'mqtt' && config.mqtt) await sendMqtt(payload.results, config.mqtt, options);
+    if (d.kind === 'ntfy' && config.ntfy) await sendNtfy(payload.results, config.ntfy, options);
   });
   if (config.failOnError && outcome.errors.length)
     throw new AggregateError(
