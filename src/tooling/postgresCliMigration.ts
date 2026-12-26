@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,18 +43,60 @@ const tables = {
   ]
 } as const;
 
-/** Import the legacy selector store into a fresh namespace in one transaction.
- * Fail closed for a newer SQLite store that has a notification ledger. */
+const emptyOnly = new Set([
+  'monitor_outbox',
+  'monitor_delivery',
+  'monitor_routes',
+  'monitor_events',
+  'monitor_spool',
+  'monitor_baselines',
+  'monitor_storage',
+  'monitor_targets'
+]);
+
+function importTables(db: Database.Database, includeChecks: boolean) {
+  const ledger = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'monitor_*'")
+    .pluck()
+    .all() as string[];
+  if (!ledger.length) return tables;
+  if (!includeChecks || !ledger.includes('monitor_checks'))
+    throw new Error('Legacy CLI import cannot migrate a notification ledger');
+  for (const table of ledger) {
+    if (table === 'monitor_checks') continue;
+    if (!emptyOnly.has(table) || db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())
+      throw new Error('Unsupported or nonempty notification ledger; settings unchanged');
+  }
+  return {
+    ...tables,
+    monitor_checks: ['id', 'target', 'started', 'ended', 'validated', 'http_status', 'record']
+  };
+}
+
+/** Original row IDs are receipt keys. Verify them and the byte-exact history
+ * inside the same transaction, before the destination can become visible. */
+function verifyChecks(qualified: string, rows: Record<string, unknown>[]) {
+  const hash = createHash('sha256');
+  for (const row of rows) {
+    if (typeof row.record !== 'string' || typeof row.id !== 'bigint')
+      throw new Error('Invalid check record');
+    hash.update(
+      row.id.toString() + ':' + createHash('sha256').update(row.record).digest('hex') + ';'
+    );
+  }
+  return `DO $$ BEGIN IF (SELECT encode(sha256(convert_to(coalesce(string_agg(
+    id::text || ':' || encode(sha256(convert_to(record,'UTF8')),'hex') || ';','' ORDER BY id),''),'UTF8')),'hex')
+    FROM ${qualified}) <> '${hash.digest('hex')}' THEN RAISE EXCEPTION 'Imported check history differs'; END IF; END; $$;`;
+}
+
+/** Import into a fresh namespace; never silently drop outstanding deliveries. */
 export async function importLegacyCli(
   db: Database.Database,
   schema: string,
-  execute: JournalSql
+  execute: JournalSql,
+  includeChecks = false
 ): Promise<Record<string, number>> {
   const ns = cliNamespace(schema);
-  const hasLedger = db
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'monitor_*'")
-    .get();
-  if (hasLedger) throw new Error('Legacy CLI import cannot migrate a notification ledger');
   let setup = '';
   await setupPostgresCliSchema(schema, (statement) => {
     const prefix = 'BEGIN;\n',
@@ -74,7 +117,7 @@ export async function importLegacyCli(
     setup
   ];
   const statements = db.transaction(() => {
-    for (const [table, fields] of Object.entries(tables)) {
+    for (const [table, fields] of Object.entries(importTables(db, includeChecks))) {
       const actual = db.pragma(`table_info(${table})`) as { name: string }[];
       if (
         actual.length !== fields.length ||
@@ -90,6 +133,7 @@ export async function importLegacyCli(
       for (const row of rows)
         imports.push(`INSERT INTO ${qualified}(${fields.join(',')}) VALUES
           (${fields.map((field) => legacyValue(row[field])).join(',')});`);
+      if (table === 'monitor_checks') imports.push(verifyChecks(qualified, rows));
       imports.push(`DO $$ BEGIN IF (SELECT count(*) FROM ${qualified}) <> ${rows.length}
         THEN RAISE EXCEPTION 'CLI table count does not match'; END IF; END; $$;
         SELECT setval(pg_get_serial_sequence('${qualified}','id'),GREATEST(COALESCE(max(id),0),1),
@@ -112,7 +156,8 @@ async function switchCli(
   configFile: string,
   monitorSettingsFile: string,
   schema: string,
-  disableInteractive: boolean
+  disableInteractive: boolean,
+  includeChecks: boolean
 ) {
   cliNamespace(schema);
   const original = readFileSync(configFile, 'utf8');
@@ -145,7 +190,7 @@ async function switchCli(
       try {
         const source = resolveUrls(db, config, { includeUnseeded: true });
         const execute = postgresJournalClient(pgConnection);
-        const counts = await importLegacyCli(db, schema, execute);
+        const counts = await importLegacyCli(db, schema, execute, includeChecks);
         const destination = await resolvePostgresUrls(
           schema,
           postgresJournalClient(pgConnection, true),
@@ -177,10 +222,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     !monitor ||
     !schema ||
     extra.length ||
-    (option && option !== '--disable-interactive-login')
+    (option && !['--disable-interactive-login', '--include-check-history'].includes(option))
   )
     throw new Error(
-      'Usage: postgresCliMigration <local cli config> <local monitor settings> <new CLI schema> [--disable-interactive-login]'
+      'Usage: postgresCliMigration <local cli config> <local monitor settings> <new CLI schema> [--disable-interactive-login|--include-check-history]'
     );
-  await switchCli(resolve(config), resolve(monitor), schema, Boolean(option));
+  await switchCli(
+    resolve(config),
+    resolve(monitor),
+    schema,
+    option === '--disable-interactive-login',
+    option === '--include-check-history'
+  );
 }

@@ -27,6 +27,24 @@ it('plans an atomic legacy CLI import and refuses to discard a notification ledg
       'notification ledger'
     );
     expect(execute).toHaveBeenCalledTimes(1);
+    db.prepare('INSERT INTO monitor_checks VALUES(?,?,?,?,?,?,?)').run(
+      8,
+      'key',
+      'a',
+      'b',
+      1,
+      200,
+      '{}'
+    );
+    await expect(importLegacyCli(db, 'monitor_cli_fixture', execute, true)).resolves.toMatchObject({
+      monitor_checks: 1
+    });
+    expect(execute.mock.lastCall?.[0]).toContain('Imported check history differs');
+    db.exec("INSERT INTO monitor_events VALUES('event','key','b','content','{}')");
+    await expect(importLegacyCli(db, 'monitor_cli_fixture', execute, true)).rejects.toThrow(
+      'nonempty'
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
   } finally {
     db.close();
   }

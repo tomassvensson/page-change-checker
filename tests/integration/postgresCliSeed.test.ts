@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest';
 
 import { parseConfig } from '../../src/cli/config.js';
+import { MonitorJournal } from '../../src/monitor/journal.js';
 import { postgresJournalClient } from '../../src/monitor/postgresJournalClient.js';
 import { openDatabase, resolveUrls, seedFromConfig } from '../../src/storage/db.js';
 import { setupPostgresCliSchema } from '../../src/storage/postgresCliSchema.js';
 import { seedPostgresCli } from '../../src/storage/postgresCliSeed.js';
 import { resolvePostgresUrls } from '../../src/storage/postgresConfiguredUrls.js';
+import { importLegacyCli } from '../../src/tooling/postgresCliMigration.js';
 
 it(
   'initializes and reseeds a PostgreSQL CLI schema without overwriting observed baselines',
@@ -61,6 +63,19 @@ it(
       script.push(body);
       return Promise.resolve('');
     };
+    const source = openDatabase(':memory:');
+    const historySchema = schema + '_history';
+    try {
+      new MonitorJournal(source);
+      source
+        .prepare('INSERT INTO monitor_checks VALUES(?,?,?,?,?,?,?)')
+        .run(41, 'target', 'a', 'b', 1, 200, JSON.stringify({ text: 'Ünicode 🦊' }));
+      await importLegacyCli(source, historySchema, appendTransaction, true);
+      script.push(`SELECT 'history:' || id FROM ${historySchema}.monitor_checks;
+        SELECT 'next:' || nextval(pg_get_serial_sequence('${historySchema}.monitor_checks','id'));`);
+    } finally {
+      source.close();
+    }
     await setupPostgresCliSchema(schema, appendTransaction);
     await setupPostgresCliSchema(schema, appendTransaction);
     await expect(
@@ -106,5 +121,7 @@ it(
     expect(output).toContain('disabled:1');
     expect(output).toContain('logins:1');
     expect(output).toContain('schemas:0');
+    expect(output).toContain('history:41');
+    expect(output).toContain('next:42');
   }
 );
