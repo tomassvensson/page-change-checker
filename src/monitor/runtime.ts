@@ -6,7 +6,6 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
-  statfsSync,
   statSync,
   writeFileSync
 } from 'node:fs';
@@ -28,8 +27,6 @@ import { monitorSettingsSchema } from './config.js';
 import { runTargetBatch } from './coordinator.js';
 import { drainOutbox, drainHistory } from './delivery.js';
 import { discussionCoverage } from './discussion.js';
-import { runDoctor } from './doctor.js';
-import type { DoctorProbe } from './doctor.js';
 import { EvidenceStore } from './evidence.js';
 import { coverageDegradation } from './health.js';
 import type { ProgressSample } from './history.js';
@@ -37,6 +34,7 @@ import { progressTransaction, parseActivityIndicator } from './history.js';
 import { initializeHistory, storeProgress } from './historyStore.js';
 import type { BaselineRevision, NavigationAttempt } from './journal.js';
 import { ruleVersion, atomicWrite } from './journal.js';
+import { localDoctor } from './localDoctor.js';
 import { projectMonitorMail, renderTextChangeDiff, verifyAcceptance } from './mail.js';
 import type { EvidenceResult } from './mail.js';
 import { navigateWithRetries } from './navigation.js';
@@ -299,108 +297,6 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     };
     writeJson(join(monitorDir, 'coverage-health.json'), snapshot);
     return snapshot;
-  }
-
-  async function localDoctor() {
-    const probes: DoctorProbe[] = [
-      {
-        name: 'compiled-runtime-and-storage',
-        check: () => {
-          const path = join(monitorDir, '.doctor-' + process.pid + '.json');
-          try {
-            atomicWrite(path, '{}');
-            if (readFileSync(path, 'utf8') !== '{}') throw new Error('Storage readback failed');
-            const disk = statfsSync(monitorDir);
-            if (disk.bavail * disk.bsize < 512 * 1024 * 1024) throw new Error('Low disk space');
-            return 'Runtime loaded, storage read-write and disk free-space checked';
-          } finally {
-            rmSync(path, { force: true });
-          }
-        }
-      },
-      {
-        name: 'browser-launch',
-        check: async () => {
-          const browser = await chromium.launch({ headless: true });
-          await browser.close();
-          return 'Bundled Chromium launches';
-        }
-      },
-      {
-        name: 'windows-scheduled-tasks',
-        check: () => {
-          const value = execFileSync(
-            windowsPowerShell(),
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-Command',
-              "(Get-ScheduledTask -TaskName 'PageChangeChecker-PrivateMonitor','PageChangeChecker-PrivateMonitorHealth' -ErrorAction Stop | Where-Object State -eq 'Running' | Measure-Object).Count"
-            ],
-            { encoding: 'utf8', windowsHide: true, timeout: 10000 }
-          );
-          if (value.trim() !== '2') throw new Error('Tasks not both running');
-          return 'Both scheduled tasks are running';
-        }
-      }
-    ];
-    for (const credentialFile of new Set(
-      settings.targets.map((t) => t.autoLogin?.credentialFile).filter(Boolean)
-    ))
-      probes.push({
-        name: 'login-credential-read',
-        check: () => {
-          const credential = readWindowsCredential(credentialFile, 'Credential unreadable');
-          if (!credential.user || !credential.password) throw new Error('Incomplete credential');
-          return 'Encrypted login credential readable by this Windows user';
-        }
-      });
-    if (settings.dailyEmail?.enabled)
-      probes.push({
-        name: 'smtp-starttls-authentication',
-        check: async () => {
-          const email = settings.dailyEmail;
-          if (!email) throw new Error('Email configuration unavailable');
-          const credential = readWindowsCredential(
-            email.smtp.credentialFile,
-            'SMTP credential unreadable'
-          );
-          const transport = monitorTransport(email.smtp, credential);
-          try {
-            await transport.verify();
-            return 'TLS and SMTP authentication succeeded; no message sent';
-          } finally {
-            transport.close();
-          }
-        }
-      });
-    const connection = historyConnection();
-    if (connection)
-      probes.push({
-        name: 'native-postgresql-client-and-server',
-        check: async () => {
-          const client = execFileSync(connection.psqlPath, ['--version'], {
-            encoding: 'utf8',
-            windowsHide: true,
-            timeout: 10000
-          });
-          if (!/psql.*18\./i.test(client)) throw new Error('Wrong PostgreSQL client version');
-          const server = (
-            await postgresJournalClient(
-              connection,
-              true
-            )(
-              "SELECT current_setting('server_version_num')||'|'||current_setting('data_directory');"
-            )
-          )
-            .trim()
-            .split('|');
-          if (Number(server[0]) < 180000 || !/^([A-Za-z]:|\\\\)/.test(server[1] ?? ''))
-            throw new Error('Expected native Windows PostgreSQL 18, not Docker');
-          return 'Native PostgreSQL 18 client, server and password-file connection verified';
-        }
-      });
-    return runDoctor(probes);
   }
 
   async function bootstrapLogin() {
@@ -1861,7 +1757,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       journal = openRuntimeJournal(true);
       try {
         const output = {
-          components: await localDoctor(),
+          components: await localDoctor(
+            monitorDir,
+            settings,
+            historyConnection(),
+            readWindowsCredential
+          ),
           health: await writeHealthSnapshot(readState())
         };
         writeJson(join(reportsDir, 'doctor.json'), output);

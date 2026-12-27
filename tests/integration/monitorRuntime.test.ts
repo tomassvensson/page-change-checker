@@ -38,7 +38,7 @@ vi.mock('../../src/monitor/postgresJournalClient.js', () => ({
   postgresJournalClient: () => (sql: string) => {
     if (stubs.sqlFailure) throw new Error('Synthetic database unavailable');
     if (sql.includes('server_version_num'))
-      return Promise.resolve('180000|C:\\Synthetic\\PostgreSQL');
+      return Promise.resolve('180000|::1|PostgreSQL 18.0 on x86_64-windows, compiled by msvc');
     return Promise.resolve(sql.includes('json_agg') ? '["value_a_increased"]' : '');
   }
 }));
@@ -294,6 +294,12 @@ it(
         journal.close();
       }
       await runLocalMonitor(root, ['--doctor']);
+      const report = JSON.parse(readFileSync(join(root, 'reports', 'doctor.json'), 'utf8')) as {
+        components: unknown[];
+      };
+      expect(report.components).toContainEqual(
+        expect.objectContaining({ component: 'native-postgresql-client-and-server', ok: true })
+      );
       await runLocalMonitor(root, ['--dry-run-target', 'example']);
       await runLocalMonitor(root, ['--send-health-alert', 'Synthetic health warning']);
       const sent = stubs.sendMail.mock.calls.length;
