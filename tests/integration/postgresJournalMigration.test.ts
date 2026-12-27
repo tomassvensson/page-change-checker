@@ -222,6 +222,11 @@ it(
       database: process.env.PCC_TEST_PGDATABASE ?? 'postgres'
     });
     const output = await run(sql);
+    // Reproduce the output shape and size of an attachment-heavy delivery claim.
+    const large = await run(
+      "SELECT row_to_json(m) FROM (SELECT repeat('x', 18 * 1024 * 1024) AS payload) m;"
+    );
+    expect((JSON.parse(large) as { payload: string }).payload.length).toBe(18 * 1024 * 1024);
     expect(output).toContain('payload:' + Buffer.from('α\n\\.\r\n\\N\t').toString('hex'));
     expect(output).toContain('next-id:42');
     expect(output).toContain('outbox:pending:0');

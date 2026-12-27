@@ -31,7 +31,9 @@ export function postgresJournalClient(connection: HistoryConnection, readOnly = 
         {
           encoding: 'utf8',
           timeout: 20_000,
-          maxBuffer: 16 * 1024 * 1024,
+          // A single frozen digest can exceed 16 MiB after inline screenshots
+          // are base64 encoded and the claim wraps the payload in JSON.
+          maxBuffer: 64 * 1024 * 1024,
           windowsHide: true,
           env: {
             ...process.env,
@@ -43,7 +45,9 @@ export function postgresJournalClient(connection: HistoryConnection, readOnly = 
           }
         },
         (error, stdout) => {
-          if (error) reject(new Error('PostgreSQL journal statement failed'));
+          if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+            reject(new Error('PostgreSQL journal result exceeded the client buffer limit'));
+          else if (error) reject(new Error('PostgreSQL journal statement failed'));
           else resolve(stdout);
         }
       );
