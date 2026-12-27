@@ -112,18 +112,21 @@ it('keeps SonarCloud OIDC on trusted main pushes and passes the token only to th
   });
   expect(workflow.jobs.sonar).toMatchObject({
     if: onMainPush,
-    needs: 'verify',
+    needs: ['verify', 'postgres-reliability'],
     permissions: { contents: 'read', 'id-token': 'write' },
     steps: [
       expect.objectContaining({ with: { 'fetch-depth': 0, 'persist-credentials': false } }),
       expect.objectContaining({ with: { name: 'sonar-lcov', path: 'coverage' } }),
+      expect.objectContaining({ with: { name: 'postgres-lcov', path: 'postgres-coverage' } }),
       expect.objectContaining({ id: 'sonar-auth', with: { 'export-env': false } }),
       expect.objectContaining({
         env: { SONAR_TOKEN: '${{ steps.sonar-auth.outputs.sonar-token }}' }
       })
     ]
   });
-  expect(workflow.jobs.sonar.steps[3]?.with?.args).toContain('-Dsonar.qualitygate.wait=true');
+  const args = workflow.jobs.sonar.steps.at(-1)?.with?.args;
+  expect(args).toContain('-Dsonar.qualitygate.wait=true');
+  expect(args).toContain('coverage/lcov.info,postgres-coverage/lcov.info');
   expect(source).not.toContain('secrets.SONAR_TOKEN');
 });
 it('does not expose Cloud token or response contents on any failure', async () => {
