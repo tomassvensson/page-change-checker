@@ -54,7 +54,7 @@ async function verifyPermissions(schema: string) {
     `CREATE TABLE ${schema}.extra(id integer)`,
     `DELETE FROM ${schema}.monitor_outbox`
   ]) {
-    await expect(sql(statement + ';')).rejects.toThrow('PostgreSQL journal statement failed');
+    await expect(sql(statement + ';')).rejects.toThrow('SQLSTATE 42501');
   }
   expect((await sql(`SELECT count(*) FROM ${ledger} WHERE validated=1`)).trim()).toBe('1');
 }
