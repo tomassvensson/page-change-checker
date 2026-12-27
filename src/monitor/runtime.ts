@@ -35,7 +35,7 @@ import { initializeHistory, storeProgress } from './historyStore.js';
 import type { BaselineRevision, NavigationAttempt } from './journal.js';
 import { ruleVersion, atomicWrite } from './journal.js';
 import { localDoctor } from './localDoctor.js';
-import { projectMonitorMail, renderTextChangeDiff, verifyAcceptance } from './mail.js';
+import { projectMonitorMail, renderTextChangeDiff } from './mail.js';
 import type { EvidenceResult } from './mail.js';
 import { navigateWithRetries } from './navigation.js';
 import { openJournal } from './openJournal.js';
@@ -84,8 +84,7 @@ import {
   monitorStateSchema,
   progressSampleSchema,
   observationSchema,
-  signatureSchema,
-  parseQueuedMail
+  signatureSchema
 } from './runtimeTypes.js';
 import type {
   MonitorState,
@@ -97,7 +96,7 @@ import type {
   ReportContext
 } from './runtimeTypes.js';
 import { createWebsiteAdapter } from './sites.js';
-import { monitorTransport } from './smtp.js';
+import { monitorTransport, sendQueuedMail } from './smtp.js';
 
 function writeJson(path: string, value: unknown) {
   atomicWrite(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -1317,33 +1316,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       return await drainOutbox(
         targetJournal,
         async (pending) => {
-          const payload = parseQueuedMail(pending.payload);
-          const recipient = payload.recipient;
-          if (!email.to.includes(recipient))
-            throw Object.assign(
-              new Error('Recipient configuration changed; archived mail needs rerouting'),
-              { code: 'EMESSAGE' }
-            );
-          const info = await getTransport().sendMail({
-            from: { name: emailSenderDisplayName(email), address: email.from },
-            to: [recipient],
-            messageId: `<${createHash('sha256').update(pending.id).digest('hex')}@${monitorHostname}>`,
-            subject: payload.subject,
-            text: payload.text,
-            html: payload.html,
-            attachments: [
-              {
-                filename: 'monitor-report.html',
-                content: payload.portableHtml ?? payload.html,
-                contentType: 'text/html'
-              },
-              ...payload.attachments.map((a) => ({
-                ...a,
-                content: Buffer.from(a.content, 'base64')
-              }))
-            ]
-          });
-          verifyAcceptance(info, recipient);
+          await sendQueuedMail(
+            pending,
+            getTransport,
+            email.to,
+            { name: emailSenderDisplayName(email), address: email.from },
+            monitorHostname
+          );
         },
         { limit: 2 }
       );

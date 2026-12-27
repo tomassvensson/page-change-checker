@@ -164,6 +164,8 @@ describe('production event and delivery recovery', () => {
     try {
       j.enqueue('mail', {});
       expect(classifyDeliveryFailure({ code: 'EAUTH', responseCode: 535 })).toBe('shared');
+      expect(classifyDeliveryFailure({ code: 'EMESSAGE', responseCode: 451 })).toBe('transient');
+      expect(classifyDeliveryFailure({ code: 'EMESSAGE', responseCode: 552 })).toBe('payload');
       expect(classifyDeliveryFailure(new Error('socket timeout'))).toBe('transient');
       const first = await drainOutbox(
         j,

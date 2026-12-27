@@ -8,6 +8,9 @@ export type DeliveryFailure = 'payload' | 'shared' | 'transient';
 
 export function classifyDeliveryFailure(error: unknown): DeliveryFailure {
   const e = error as { code?: string; responseCode?: number; command?: string; message?: string };
+  // Nodemailer also uses EMESSAGE for temporary rejections after DATA.
+  // The server's explicit retryable response takes priority over that label.
+  if (Number(e.responseCode) >= 400 && Number(e.responseCode) < 500) return 'transient';
   if (
     e.code === 'EAUTH' ||
     /auth|credential|sender|MAIL FROM/i.test(`${e.command ?? ''} ${e.message ?? ''}`)
