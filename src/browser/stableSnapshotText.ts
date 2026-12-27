@@ -40,7 +40,8 @@ export function stableSnapshotText(root: Element): string {
 
   // Match only the slide nodes and explicitly marked responsive copies. An
   // unrelated paragraph can legitimately have the same words as a caption.
-  const blocks = [...captions].sort();
+  // Keep the original UTF-16 ordering independent of the host locale.
+  const blocks = [...captions].sort((a, b) => (a < b ? -1 : Number(a > b)));
   const keys = new Set(blocks.map((text) => text.toLowerCase()));
   const excluded = new Set(slides);
   const copies = '.mobile,.desktop,[data-slide-copy]';
