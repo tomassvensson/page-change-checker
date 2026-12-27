@@ -2,6 +2,22 @@ import { expect, it, vi } from 'vitest';
 
 import { runTargetBatch } from '../../src/monitor/coordinator.js';
 
+it('shares a login cooldown without spending retries of untouched siblings', async () => {
+  const targets = ['a', 'b', 'c', 'd'].map((id) => ({ id, url: 'https://example.com/' + id }));
+  const seen: string[] = [];
+  await runTargetBatch(targets, {
+    open: () => Promise.resolve({ close: () => Promise.resolve() }),
+    inspect: (_, target, _signal, attempt) => {
+      seen.push(target.id + attempt);
+      return Promise.resolve(target.id === 'a' && attempt === 1);
+    },
+    retryDelay: (_, retry) => (retry ? 1 : undefined),
+    failure: () => false,
+    persist: vi.fn()
+  });
+  expect(seen).toEqual(['a1', 'a2', 'b1', 'c1', 'd1']);
+});
+
 it('retries one startup timeout and shares the recovered session across targets', async () => {
   const targets = [
     { id: 'a', url: 'https://example.com/a' },

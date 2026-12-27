@@ -16,7 +16,7 @@ export async function runTargetBatch<
   const queue = [...grouped].map(([origin, items]) => ({ origin, items, readyAt: 0, attempt: 1 }));
   while (queue.length) {
     queue.sort((a, b) => a.readyAt - b.readyAt);
-    const { origin, items, readyAt, attempt } = queue.shift()!;
+    const { origin, items, readyAt, attempt: firstAttempt } = queue.shift()!;
     const wait = readyAt - (runtime.now ?? Date.now)();
     if (wait > 0 && wait < remaining(runtime))
       await new Promise((resolve) => setTimeout(resolve, wait));
@@ -26,6 +26,7 @@ export async function runTargetBatch<
     if (!context) continue;
     try {
       for (const [index, target] of items.entries()) {
+        const attempt = index === 0 ? firstAttempt : 1;
         if (remaining(runtime) <= 0) {
           if (runtime.yieldAtDeadline) break;
           throw new Error('Run deadline reached; completed checks/events remain durable');
