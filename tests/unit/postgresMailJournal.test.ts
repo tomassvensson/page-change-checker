@@ -31,6 +31,7 @@ it('assembles a daily report through the PostgreSQL journal and awaits persisten
         })
       );
     }
+    if (sql.startsWith('SELECT delivered FROM')) return Promise.resolve('');
     if (sql.startsWith('SELECT count(*)')) return Promise.resolve('0');
     return Promise.resolve('[]');
   });

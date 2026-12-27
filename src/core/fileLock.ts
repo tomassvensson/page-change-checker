@@ -33,25 +33,36 @@ export function acquireFileLock(resourcePath: string): FileLock {
       return createOwnedLock(lockPath);
     } catch (error) {
       if (!isAlreadyExists(error)) throw error;
-      const ownerPid = readLockMetadata(lockPath)?.pid ?? null;
-      // A competing owner may have created the file but not written metadata
-      // yet. Never remove a freshly created, incomplete lock.
-      if (ownerPid === null && Date.now() - statSync(lockPath).mtimeMs < 5000) {
-        throw new Error(`Process lock is being initialized for ${resolve(resourcePath)}`, {
-          cause: error
-        });
-      }
-      if (ownerPid !== null && isProcessAlive(ownerPid)) {
-        throw new Error(
-          `Another page-change-checker process (PID ${ownerPid.toString()}) is using ${resolve(resourcePath)}`,
-          { cause: error }
-        );
-      }
-      safeUnlink(lockPath);
+      reclaimStaleLock(lockPath, error);
     }
   }
 
   throw new Error(`Could not acquire process lock for ${resolve(resourcePath)}`);
+}
+
+// Serialize the read/check/unlink operation. A contender arriving after a
+// successful reclaim must inspect the successor, not a cached dead PID.
+function reclaimStaleLock(lockPath: string, error: unknown) {
+  const guard = createOwnedLock(lockPath + '.reclaim');
+  try {
+    const ownerPid = readLockMetadata(lockPath)?.pid ?? null;
+    // A competing owner may have created the file but not written metadata
+    // yet. Never remove a freshly created, incomplete lock.
+    if (ownerPid === null && Date.now() - statSync(lockPath).mtimeMs < 5000) {
+      throw new Error(`Process lock is being initialized for ${lockPath}`, {
+        cause: error
+      });
+    }
+    if (ownerPid !== null && isProcessAlive(ownerPid)) {
+      throw new Error(
+        `Another page-change-checker process (PID ${ownerPid.toString()}) is using ${lockPath}`,
+        { cause: error }
+      );
+    }
+    safeUnlink(lockPath);
+  } finally {
+    guard.release();
+  }
 }
 
 function readLockMetadata(lockPath: string): { pid: number; token?: string } | null {

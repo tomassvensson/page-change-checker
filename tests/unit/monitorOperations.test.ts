@@ -237,9 +237,11 @@ describe('period, archival, health and production email assembly', () => {
     try {
       journal.enqueue('mail', { html: 'large', dailyDate: '2026-10-01', cutoff: now });
       journal.delivery('mail', true, 'Accepted', now);
+      let filename = '';
       expect(
-        journal.archiveDelivered('2026-10-02T00:00:00Z', (id, payload) =>
-          store.archiveMail(id, payload)
+        journal.archiveDelivered(
+          '2026-10-02T00:00:00Z',
+          (id, payload) => (filename = store.archiveMail(id, payload))
         )
       ).toBe(1);
       expect(
@@ -248,10 +250,10 @@ describe('period, archival, health and production email assembly', () => {
         )
       ).toBe(0);
       expect(journal.latestDailyDelivery()).toEqual({ dailyDate: '2026-10-01', cutoff: now });
-      expect(store.archiveMail('mail', 'other')).toBe(store.archiveMail('mail', 'original'));
-      expect(
-        gunzipSync(readFileSync(join(root, store.archiveMail('mail', 'other')))).toString('utf8')
-      ).toContain('"html":"large"');
+      expect(() => store.archiveMail('mail', 'other')).toThrow();
+      expect(gunzipSync(readFileSync(join(root, filename))).toString('utf8')).toContain(
+        '"html":"large"'
+      );
     } finally {
       journal.close();
     }
@@ -460,8 +462,11 @@ describe('period, archival, health and production email assembly', () => {
       const nextDaily = journal
         .pending()
         .map((mail) => JSON.parse(mail.payload) as FrozenMail)
-        .find((mail) => mail.dailyDate === '2026-10-02')!;
-      expect(nextDaily.fullCoverage).toBe(true);
+        .filter((mail) => mail.dailyDate === '2026-10-02');
+      const compact = nextDaily.find((mail) => mail.recipient === recipients[0])!;
+      expect(compact.fullCoverage).toBe(false);
+      expect(compact.html).toContain('Latest checks');
+      expect(nextDaily.find((mail) => mail.recipient === recipients[1])?.fullCoverage).toBe(true);
       journal.enqueue('legacy-full', {
         recipient: 'legacy@example.com',
         html: '<h2>Complete reporting-period coverage</h2><h2>Retained diagnostics (including recovered problems)</h2>'

@@ -25,6 +25,16 @@ describe('acquireFileLock', () => {
     second.release();
   });
 
+  it('leaves stale ownership untouched while another process is reclaiming it', () => {
+    const resource = tempResource();
+    const path = resource + '.lock';
+    writeFileSync(path, '{}');
+    utimesSync(path, new Date(0), new Date(0));
+    writeFileSync(path + '.reclaim', 'busy');
+    expect(() => acquireFileLock(resource)).toThrow('EEXIST');
+    expect(existsSync(path)).toBe(true);
+  });
+
   it('recovers a malformed stale lock', () => {
     const resource = tempResource();
     writeFileSync(`${resolve(resource)}.lock`, '{}', 'utf8');

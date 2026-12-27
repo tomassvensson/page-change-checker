@@ -1,17 +1,34 @@
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { atomicWrite } from './journal.js';
 
-/** Exclusive creation is the existence check. A competing writer cannot cause
- * overwrite or a check/use race; an already frozen archive remains unchanged. */
-function writeOnce(path: string, content: Buffer) {
+/** Publish without overwriting a competing writer. Verify existing archives
+ * before the caller can discard its source. */
+function writeOnce(path: string, content: Buffer, compress = false) {
+  const stage = path + '.' + randomUUID() + '.tmp';
   try {
-    writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    writeFileSync(stage, compress ? gzipSync(content) : content, {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true
+    });
+    try {
+      linkSync(stage, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const stored = readFileSync(path);
+    if (
+      !(compress ? gunzipSync(stored, { maxOutputLength: content.length + 1 }) : stored).equals(
+        content
+      )
+    )
+      throw new Error('Evidence integrity mismatch; original retained');
+  } finally {
+    rmSync(stage, { force: true });
   }
 }
 
@@ -86,7 +103,7 @@ export class EvidenceStore {
   archiveMail(id: string, payload: string) {
     const name = createHash('sha256').update(id).digest('hex') + '.mail.json.gz',
       path = join(this.root, name);
-    writeOnce(path, gzipSync(payload));
+    writeOnce(path, Buffer.from(payload), true);
     return name;
   }
 }

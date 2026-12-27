@@ -404,14 +404,31 @@ async function projectMailBatch(
     .join('\n\n');
   const messages = await Promise.all(
     options.recipients.map(async (recipient, index) => {
-      const fullCoverage =
-        Boolean(options.dailyDate) ||
-        !(await journal.latestFullReportDelivery(
-          recipient,
-          new Date(Date.parse(options.now) - 36 * 3600000).toISOString(),
-          options.now
-        ));
-      const html = `<html><body>${heading ? `<h1>${escape(heading)}</h1>` : ''}${unresolved.html}${overview.html}${details}${fullCoverage ? coverageHtml : ''}${diagnosticDetails}</body></html>`;
+      const fullCoverage = !(await journal.latestFullReportDelivery(
+        recipient,
+        new Date(Date.parse(options.now) - 36 * 3600000).toISOString(),
+        options.now
+      ));
+      const compact =
+        !fullCoverage && options.dailyDate
+          ? summaries.map(
+              (r) =>
+                r.title +
+                ' — ' +
+                r.currentStatus +
+                ' (' +
+                r.successful +
+                '/' +
+                r.checks +
+                ' validated)'
+            )
+          : [];
+      const compactHtml = compact.length
+        ? '<h2>Latest checks</h2><ul>' +
+          compact.map((line) => '<li>' + escape(line) + '</li>').join('') +
+          '</ul>'
+        : '';
+      const html = `<html><body>${heading ? `<h1>${escape(heading)}</h1>` : ''}${unresolved.html}${overview.html}${details}${fullCoverage ? coverageHtml : compactHtml}${diagnosticDetails}</body></html>`;
       let portableHtml = html;
       for (const image of attachments)
         portableHtml = portableHtml.replaceAll(
@@ -430,7 +447,7 @@ async function projectMailBatch(
             unresolved.text,
             overview.text,
             detailsText,
-            fullCoverage ? coverageText : '',
+            fullCoverage ? coverageText : compact.join('\n'),
             diagnosticText
           ]
             .filter(Boolean)
