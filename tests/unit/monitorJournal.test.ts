@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,6 +11,7 @@ import {
   imagesReady,
   MonitorJournal,
   pageValidity,
+  replaceFile,
   retryOperation,
   ruleVersion
 } from '../../src/monitor/journal.js';
@@ -160,6 +161,60 @@ describe('operational incident regression matrix', () => {
     expect(journal.metrics('2026-09-30', '2026-10-01').targets[0].lastSuccess).toBeNull();
     journal.close();
   });
+  it('keeps the previous file available throughout temporary Windows contention', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'monitor-state-'));
+    directories.push(directory);
+    const path = join(directory, 'state.json');
+    const next = join(directory, 'next');
+    atomicWrite(path, 'old');
+    atomicWrite(next, 'new');
+    const delays: number[] = [];
+    let checks = 0;
+    const errors = ['EPERM', 'EACCES', 'EBUSY'];
+    replaceFile(
+      next,
+      path,
+      () => {
+        checks++;
+      },
+      'win32',
+      (from, to) => {
+        const code = errors.shift();
+        if (code) throw Object.assign(new Error('busy'), { code });
+        renameSync(from, to);
+      },
+      (ms) => {
+        expect(readFileSync(path, 'utf8')).toBe('old');
+        delays.push(ms);
+      }
+    );
+    expect(delays).toEqual([25, 50, 100]);
+    expect(checks).toBe(4);
+    expect(readFileSync(path, 'utf8')).toBe('new');
+  });
+  it.each([
+    ['win32', 'EPERM', 375],
+    ['win32', 'ENOSPC', 0],
+    ['linux', 'EPERM', 0]
+  ] as const)('bounds retry delay on %s for %s', (platform, code, total) => {
+    const error = Object.assign(new Error('blocked'), { code });
+    let elapsed = 0;
+    expect(() =>
+      replaceFile(
+        'tmp',
+        'dest',
+        undefined,
+        platform,
+        () => {
+          throw error;
+        },
+        (ms) => {
+          elapsed += ms;
+        }
+      )
+    ).toThrow(error);
+    expect(elapsed).toBe(total);
+  });
   it('atomically replaces state and gives changed rules distinct versions', () => {
     const directory = mkdtempSync(join(tmpdir(), 'monitor-state-'));
     directories.push(directory);
@@ -172,6 +227,7 @@ describe('operational incident regression matrix', () => {
         throw new Error('interrupted');
       })
     ).toThrow('interrupted');
+    expect(readdirSync(directory)).toEqual(['state.json']);
     expect(readFileSync(path, 'utf8')).toBe('new');
     expect(ruleVersion({ selector: 'main' })).toBe(ruleVersion({ selector: 'main' }));
     expect(ruleVersion({ selector: 'main' })).not.toBe(ruleVersion({ selector: 'table' }));

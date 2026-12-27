@@ -756,24 +756,54 @@ export function imagesReady(
   return fontsLoaded && loaded >= minimum && loaded === meaningful;
 }
 
+// Windows readers that do not share delete access can briefly block replacement.
+// Bound the synchronous wait to 375 ms and never retry a failed precondition.
+export function replaceFile(
+  temporary: string,
+  path: string,
+  beforeReplace?: () => void,
+  platform = process.platform,
+  rename = renameSync,
+  wait = (ms: number) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+) {
+  const delays = [25, 50, 100, 200];
+  for (let attempt = 0; ; attempt++) {
+    beforeReplace?.();
+    try {
+      rename(temporary, path);
+      return;
+    } catch (error) {
+      const delay = delays[attempt];
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (
+        platform !== 'win32' ||
+        delay === undefined ||
+        !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')
+      )
+        throw error;
+      wait(delay);
+    }
+  }
+}
+
 /** Replacement never unlinks the valid destination first. Unique names support
  * concurrent writers; callers must hold the resource lock for read/modify/write. */
 export function atomicWrite(path: string, content: string, beforeReplace?: () => void): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, 'wx', 0o600);
   try {
-    writeFileSync(fd, content, 'utf8');
-    fsyncSync(fd);
-    closeSync(fd);
-    beforeReplace?.();
-    renameSync(temporary, path);
-  } finally {
     try {
+      writeFileSync(fd, content, 'utf8');
+      fsyncSync(fd);
+    } finally {
       closeSync(fd);
-    } catch {
-      /* Already closed before replacement. */
     }
+    replaceFile(temporary, path, beforeReplace);
+  } catch (error) {
     rmSync(temporary, { force: true });
+    throw error;
   }
 }
 
