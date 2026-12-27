@@ -11,6 +11,7 @@ type JournalMethods =
   | 'latestDailyDelivery'
   | 'registerTargets'
   | 'latestBaselines'
+  | 'baselineEvidenceIds'
   | 'unprojectedEvents'
   | 'archiveDelivered'
   | 'record'
@@ -54,6 +55,7 @@ export function openJournal(
     metrics: (since, until) => pg.metrics(since, until),
     registerTargets: (targets, now) => pg.registerTargets(targets, now),
     latestBaselines: (target) => checks.latestBaselines(target),
+    baselineEvidenceIds: () => checks.baselineEvidenceIds(),
     record: (check, events, baselines) => checks.record(check, events, baselines),
     addEvent: (event) => checks.addEvent(event),
     checks: (since, until) => checks.checks(since, until),

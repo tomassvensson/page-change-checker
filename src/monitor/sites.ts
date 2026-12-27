@@ -6,6 +6,7 @@ import { ensureCredentialsLogin } from './authentication.js';
 import type { MonitorTarget } from './config.js';
 
 export interface AdapterPolicy {
+  deferredUntil?: () => number;
   beforeNavigation?: () => void;
   observeNavigationResponse?: (response: Response | null) => void;
   verifyRenderedNavigation?: (page: Page, status: number) => Promise<boolean>;

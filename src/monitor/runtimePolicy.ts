@@ -82,7 +82,9 @@ export function berlinHour(date: Date) {
 export function renderTable(headers: string[], rows: string[][], emptyMessage: string) {
   const renderedRows = rows
     .map((row) => {
-      const cells = row.map((cell) => `<td>${cell}</td>`).join('');
+      const cells = row
+        .map((cell, index) => `<td data-label="${escapeHtml(headers[index] ?? '')}">${cell}</td>`)
+        .join('');
       return `<tr>${cells}</tr>`;
     })
     .join('\n');

@@ -381,7 +381,11 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
 
   async function runMonitor() {
     const checkedAt = new Date();
-    const deadline = checkedAt.getTime() + Number(settings.maximumRunMinutes ?? 25) * 60000;
+    const supervisor = Number(process.env.PCC_RUN_DEADLINE_MS);
+    const deadline = Math.min(
+      checkedAt.getTime() + Number(settings.maximumRunMinutes ?? 25) * 60000,
+      Number.isSafeInteger(supervisor) && supervisor > 0 ? supervisor : Infinity
+    );
     const phase = (name: string) =>
       console.log(`[monitor] ${name} (+${Math.round((Date.now() - checkedAt.getTime()) / 1000)}s)`);
     const runId = `${checkedAt.toISOString()}-${process.pid}`;
@@ -422,8 +426,15 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
           previousState.targets[b.id]?.checkedAt ?? ''
         )
       );
+    const deferred = new Map<string, number>();
     results.push(
       ...(await runTargetBatch(dueTargets, {
+        deferred: (target) => {
+          const until = localAdapter.policy(target).deferredUntil?.() ?? 0;
+          if (until <= Date.now()) return false;
+          deferred.set(target.id, until);
+          return true;
+        },
         deadline: deadline - 180000,
         yieldAtDeadline: true,
         targetBudgetMs: 180000,
@@ -504,6 +515,13 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       .map((t) => {
         const prev = previousState.targets?.[t.id];
         return {
+          reason: deferred.has(t.id)
+            ? 'Rate limited until ' + formatLocalDate(new Date(deferred.get(t.id)!).toISOString())
+            : t.enabled === false
+              ? 'Disabled'
+              : dueTargets.includes(t)
+                ? 'Deferred: run budget exhausted'
+                : 'Not due yet',
           id: t.id,
           label: t.label,
           url: t.url,
@@ -568,33 +586,38 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     nextState.checkedAt = new Date().toISOString();
     writeJson(statePath, nextState);
     await writeHealthSnapshot(nextState);
-    phase('evidence maintenance');
-    const baselineEvidence = [];
-    for (const target of settings.targets)
-      for (const revision of await journal.latestBaselines(target.id))
-        baselineEvidence.push(revision.evidenceId);
-    const retainedEvidence = [
-      ...baselineEvidence,
-      ...(await journal.unprojectedEvents()).map(
-        (e) => (e.payload as Partial<EvidenceResult>)?.evidenceId
-      )
-    ].filter((id): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id));
-    const cursorPath = join(monitorDir, 'evidence-maintenance-cursor.json');
-    const cursor = existsSync(cursorPath) ? z.string().catch('').parse(readJson(cursorPath)) : '';
-    const maintenance = evidenceStore.expireBatch(
-      new Date().toISOString(),
-      retainedEvidence,
-      cursor,
-      128
-    );
-    writeJson(cursorPath, maintenance.cursor);
-    await journal.archiveDelivered(
-      new Date(Date.now() - 7 * 86400000).toISOString(),
-      (id, payload) => evidenceStore.archiveMail(id, payload),
-      4
-    );
-    pruneReports(Number(settings.maxArchivedReports ?? 200));
-    pruneScreenshots(Number(settings.screenshotMaxAgeDays ?? 90));
+    if (deadline - Date.now() > 150000) {
+      phase('evidence maintenance');
+      await maintainEvidence(deadline);
+    } else phase('maintenance deferred: finalization reserve');
+    async function maintainEvidence(stop: number) {
+      const baselineEvidence = await journal.baselineEvidenceIds();
+      const retainedEvidence = [
+        ...baselineEvidence,
+        ...(await journal.unprojectedEvents()).map(
+          (e) => (e.payload as Partial<EvidenceResult>)?.evidenceId
+        )
+      ].filter((id): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id));
+      if (stop - Date.now() < 90000) return;
+      const cursorPath = join(monitorDir, 'evidence-maintenance-cursor.json');
+      const cursor = existsSync(cursorPath) ? z.string().catch('').parse(readJson(cursorPath)) : '';
+      const maintenance = evidenceStore.expireBatch(
+        new Date().toISOString(),
+        retainedEvidence,
+        cursor,
+        128
+      );
+      writeJson(cursorPath, maintenance.cursor);
+      if (stop - Date.now() < 75000) return;
+      await journal.archiveDelivered(
+        new Date(Date.now() - 7 * 86400000).toISOString(),
+        (id, payload) => evidenceStore.archiveMail(id, payload),
+        1
+      );
+      if (stop - Date.now() < 30000) return;
+      pruneReports(Number(settings.maxArchivedReports ?? 200));
+      pruneScreenshots(Number(settings.screenshotMaxAgeDays ?? 90));
+    }
 
     const alertCount = newEvents.filter((event) => event.status === 'alert').length;
     const diagnosticCount = newEvents.length - alertCount;
@@ -1144,7 +1167,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     const skippedRows = (reportContext.skippedTargets ?? []).map((skipped) => [
       escapeHtml(skipped.title || '(title unavailable)'),
       link(skipped.url, skipped.label),
-      'Not checked this run',
+      escapeHtml(skipped.reason ?? 'Not checked this run'),
       '—',
       skipped.checkedAt ? escapeHtml(formatLocalDate(skipped.checkedAt)) : '—',
       latestInterestingChangeCell(skipped, checkedAt)
@@ -1244,6 +1267,18 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     .status.warning { background: #b54708; }
     .status.error { background: #7a271a; }
     .muted { color: #52616b; }
+    main { overflow-wrap: anywhere; }
+    img { max-width: 100%; height: auto; }
+    table { display: block; overflow-x: auto; }
+    :focus-visible { outline: 3px solid #185bb0; outline-offset: 3px; }
+    @media (max-width: 800px) {
+      body { padding: 12px; }
+      table:has(td[data-label]) thead { position:absolute; clip-path:inset(50%); width:1px; overflow:hidden; }
+      table:has(td[data-label]) :is(tbody,tr,td) { display:block; }
+      tr:has(td[data-label]) { margin-bottom: 12px; border: 1px solid #c9d6e5; }
+      td[data-label] { border:0; border-bottom:1px solid #edf2f7; }
+      td[data-label]::before { display:block; font-weight:600; color:#334e68; content:attr(data-label); }
+    }
   </style>
 </head>
 <body>
@@ -1251,6 +1286,12 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
   <h1>Private page monitor</h1>
   <p class="muted">Generated ${escapeHtml(formatLocalDate(checkedAt.toISOString()))} on ${escapeHtml(monitorHostname)}. Notifications are stateful: persistent identical alerts are not repeated.</p>
   <p>${quickLinksHtml}</p>
+  <h2>Alerts</h2>
+  ${renderTable(['Title', 'URL', 'Condition', 'Observed', 'Latest interesting change', 'Images'], alerts, 'No alert condition triggered.')}
+  <h2>Errors and warnings</h2>
+  ${renderTable(['Title', 'URL', 'Type', 'Message', 'Latest interesting change', 'Images'], diagnostics, 'No errors or warnings.')}
+  <h2>Inconclusive checks</h2>
+  ${renderTable(['Title', 'URL', 'Result', 'Latest interesting change'], inconclusiveRows, 'No inconclusive checks.')}
   ${
     reportContext.metrics
       ? `<h2>Monitoring health</h2><p>Unsent events: ${reportContext.metrics.unsentEvents}; history backlog: ${reportContext.metrics.historyBacklog}. Sustained degradation: ${escapeHtml(reportContext.metrics.sustainedDegradation.join(', ') || 'none')}.</p>${renderTable(
@@ -1280,17 +1321,11 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
         )}`
       : ''
   }
-  <h2>Alerts</h2>
-  ${renderTable(['Title', 'URL', 'Condition', 'Observed', 'Latest interesting change', 'Images'], alerts, 'No alert condition triggered.')}
-  ${reportContext.periodHtml ?? ''}
+  ${reportContext.periodHtml ? '<details><summary>Reporting period and retained diagnostics</summary>' + reportContext.periodHtml + '</details>' : ''}
   <h2>Validated unchanged pages in this run</h2>
   ${renderTable(['Title', 'URL', 'Result', 'HTTP', 'Checked', 'Latest interesting change'], unchanged, 'No page completed as validated unchanged.')}
   <h2>Not checked this run</h2>
   ${renderTable(['Title', 'URL', 'Result', 'HTTP', 'Last attempt', 'Latest interesting change'], skippedRows, 'All enabled pages were checked.')}
-  <h2>Inconclusive checks</h2>
-  ${renderTable(['Title', 'URL', 'Result', 'Latest interesting change'], inconclusiveRows, 'No inconclusive checks.')}
-  <h2>Errors and warnings</h2>
-  ${renderTable(['Title', 'URL', 'Type', 'Message', 'Latest interesting change', 'Images'], diagnostics, 'No errors or warnings.')}
   <h2>Captured page text</h2>
   ${fullText}
 </main>

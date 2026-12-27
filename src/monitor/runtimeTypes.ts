@@ -132,6 +132,7 @@ export interface MonitorEvent {
   summary: string;
 }
 export interface SkippedTarget {
+  reason?: string;
   id: string;
   label: string;
   url: string;

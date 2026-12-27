@@ -18,6 +18,27 @@ it('shares a login cooldown without spending retries of untouched siblings', asy
   expect(seen).toEqual(['a1', 'a2', 'b1', 'c1', 'd1']);
 });
 
+it('skips a paused origin before opening a browser and rechecks after each inspection', async () => {
+  const targets = ['a', 'b', 'c'].map((id) => ({
+    id,
+    url: 'https://' + (id === 'a' ? 'a' : 'b') + '.example.com/' + id
+  }));
+  const open = vi.fn(() => Promise.resolve({ close: () => Promise.resolve() }));
+  let paused = false;
+  const result = await runTargetBatch(targets, {
+    open,
+    deferred: (target) => target.id === 'a' || paused,
+    inspect: (_, target) => {
+      paused = true;
+      return Promise.resolve(target.id);
+    },
+    failure: () => 'failed',
+    persist: vi.fn()
+  });
+  expect(open).toHaveBeenCalledOnce();
+  expect(result).toEqual(['b']);
+});
+
 it('retries one startup timeout and shares the recovered session across targets', async () => {
   const targets = [
     { id: 'a', url: 'https://example.com/a' },

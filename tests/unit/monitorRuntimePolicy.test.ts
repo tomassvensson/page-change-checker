@@ -166,5 +166,7 @@ it('formats safe text, dates, relative ages and absence of prior observations co
   expect(policy.errorMessage(new Error('Error'))).toBe('Error');
   expect(policy.errorMessage('Text')).toBe('Text');
   expect(policy.renderTable(['A'], [], 'Empty')).toContain('Empty');
-  expect(policy.renderTable(['A'], [['<b>Cell</b>']], 'Empty')).toContain('<td><b>Cell</b></td>');
+  expect(policy.renderTable(['A'], [['<b>Cell</b>']], 'Empty')).toContain(
+    '<td data-label="A"><b>Cell</b></td>'
+  );
 });

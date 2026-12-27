@@ -75,6 +75,14 @@ export class PostgresCheckLedger {
     )`);
   }
 
+  async baselineEvidenceIds(): Promise<string[]> {
+    const output = await this.execute(`SELECT COALESCE(json_agg(evidence),'[]'::json) FROM (
+      SELECT DISTINCT ON (target,rule_id) evidence FROM ${this.namespace}.monitor_baselines
+      ORDER BY target,rule_id,id DESC
+    ) AS latest WHERE evidence IS NOT NULL;`);
+    return JSON.parse(output) as string[];
+  }
+
   async latestBaselines(target: string): Promise<BaselineRevision[]> {
     const output = await this.execute(`SELECT COALESCE(json_agg(json_build_object(
       'target',target,'ruleId',rule_id,'version',version,'definition',definition::json,

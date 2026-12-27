@@ -236,6 +236,16 @@ export class MonitorJournal {
     ).map((row) => ({ ...row, payload: JSON.parse(row.payload) as unknown }));
   }
 
+  baselineEvidenceIds() {
+    const rows = this.db
+      .prepare(
+        `SELECT evidence FROM monitor_baselines WHERE id IN
+      (SELECT max(id) FROM monitor_baselines GROUP BY target,rule_id) AND evidence IS NOT NULL`
+      )
+      .all() as { evidence: string }[];
+    return rows.map((row) => row.evidence);
+  }
+
   latestBaselines(target: string): BaselineRevision[] {
     return (
       this.db
