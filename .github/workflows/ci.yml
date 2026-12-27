@@ -1,5 +1,8 @@
 name: CI
 
+env:
+  PCC_CI_REPORTS: '1'
+
 permissions:
   contents: read
 
@@ -127,7 +130,7 @@ jobs:
           npx vitest run monitorJournal monitorHistory monitorReplay monitorVisual
           monitorHealth fileLock monitorOperations monitorRules monitorDelivery
           monitorCoordinator monitorActivity monitorCapture monitorReadiness monitorMailDiagnostics
-          monitorPipeline monitorRuntime cliDurability
+          monitorPipeline monitorRuntime cliDurability windowsFileLock
 
   postgres-reliability:
     runs-on: ubuntu-24.04
@@ -136,7 +139,8 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_PASSWORD: fixture-${{ github.run_id }}
+          POSTGRES_HOST_AUTH_METHOD: scram-sha-256
         ports:
           - 5432:5432
         options: >-
@@ -159,9 +163,20 @@ jobs:
         run: npm ci --engine-strict --ignore-scripts && npm rebuild better-sqlite3 esbuild unrs-resolver
       - name: Install Chromium for PostgreSQL CLI checks
         run: npx playwright install --with-deps chromium
-      - name: Exercise PostgreSQL rollback and retry
+      - name: Provision restricted test login on the disposable service
+        env:
+          PGPASSWORD: fixture-${{ github.run_id }}
+        run: |
+          psql -X -w -h localhost -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          \getenv fixture_password PGPASSWORD
+          CREATE ROLE fixture_runtime LOGIN PASSWORD :'fixture_password'
+            NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+          SQL
+      - name: Exercise PostgreSQL rollback, restricted access and SMTP recovery
         env:
           PCC_TEST_PSQL: psql
+          PGPASSWORD: fixture-${{ github.run_id }}
+          PCC_TEST_RUNTIME: fixture_runtime
         run: npx vitest run tests/integration/monitorPostgres.test.ts tests/integration/postgres*.test.ts
 
   docker:

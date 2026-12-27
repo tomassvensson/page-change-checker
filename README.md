@@ -536,6 +536,13 @@ See [docs/architecture.md](docs/architecture.md) for the full module diagram.
 | `npm run verify:static` | Lint + format check + build                                 |
 | `npm run verify`        | Audit + static checks + coverage + E2E                      |
 
+### Reliability checks
+
+- CI sets `PCC_CI_REPORTS=1` to retry a failing test once for diagnosis. Vitest and Playwright list all retried tests and the ten slowest tests in the job summary. A pass on retry still fails the job. Set the same variable locally for console reports.
+- The Windows job tests real sharing violations against a temporary file. The old state must survive a blocked replacement, and the next retry must succeed after the handle is released.
+- The PostgreSQL job creates a restricted login in a disposable PostgreSQL 18 service. A worker exits immediately after claiming a digest. The test verifies lease expiry, an authenticated STARTTLS rejection and retry, attachment integrity and no replay after acknowledgement. Delivery remains at-least-once if a process dies **after** SMTP acceptance but **before** recording it.
+- The PostgreSQL delivery test needs `PCC_TEST_PSQL` and OpenSSL on PATH. Use a disposable test database: the setup login creates and drops a unique schema. Set `PCC_TEST_RUNTIME=fixture_runtime` to exercise the restricted login provisioned by CI. Without it, local tests use the setup identity and skip the grant assertions. The mail receiver listens only on loopback.
+
 ### Git hooks (Husky)
 
 Installed automatically by `npm install` via the `prepare` script.

@@ -2,6 +2,10 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   test: {
+    ...(process.env.PCC_CI_REPORTS === '1' && {
+      retry: 1,
+      reporters: ['default', './tests/reporters/vitest.ts']
+    }),
     globals: true,
     environment: 'node',
     fileParallelism: false,
