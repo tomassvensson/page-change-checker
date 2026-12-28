@@ -131,6 +131,13 @@ it(
         expect(
           (await runtimeClient()('SELECT state,attempts FROM ' + schema + '.monitor_outbox')).trim()
         ).toBe('delivered|3');
+        const archive = (id: string, payload: string) => {
+          expect(id).toBe('digest');
+          expect(payload.includes(content)).toBe(true);
+          return 'verified.fixture';
+        };
+        expect(await queue().archiveDelivered(at(900), archive, 4)).toBe(1);
+        expect(await queue().archiveDelivered(at(900), archive, 4)).toBe(0);
       } finally {
         sink.close();
       }

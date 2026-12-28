@@ -80,13 +80,20 @@ export class PostgresOutbox implements OutboxQueue {
   ): Promise<number> {
     if (!Number.isSafeInteger(limit) || limit < -1) throw new Error('Invalid archive limit');
     const table = `${this.namespace}.monitor_outbox`;
-    const output = await this.execute(`SELECT COALESCE(json_agg(json_build_object(
-      'id',id,'payload',payload
-    ) ORDER BY delivered,id),'[]'::json) FROM (
+    // Measure escaped JSON, not character count. Keep the oldest row eligible
+    // by itself even when a legacy digest exceeds the normal batch budget.
+    const output = await this.execute(`WITH candidates AS (
       SELECT id,payload,delivered FROM ${table} WHERE delivered < ${text(before)}
       AND payload NOT LIKE '{"archive":%' ORDER BY delivered,id
       LIMIT ${limit === -1 ? 'ALL' : limit}
-    ) AS eligible;`);
+    ), sized AS (
+      SELECT id,delivered,json_build_object('id',id,'payload',payload) AS item FROM candidates
+    ), ranked AS (
+      SELECT *,row_number() OVER w AS position,
+        sum(octet_length(item::text)+2) OVER w AS bytes
+      FROM sized WINDOW w AS (ORDER BY delivered,id)
+    ) SELECT COALESCE(json_agg(item ORDER BY delivered,id),'[]'::json)
+      FROM ranked WHERE position=1 OR bytes<=33554432;`);
     const rows = JSON.parse(output) as MailRecord[];
     let replaced = 0;
     for (const { id, payload } of rows) {

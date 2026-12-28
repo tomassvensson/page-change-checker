@@ -83,6 +83,8 @@ it('archives only rows still eligible and supports unlimited and bounded batches
     ['b', '{}']
   ]);
   expect(execute.mock.calls[0][0]).toContain('LIMIT ALL');
+  expect(execute.mock.calls[0][0]).toContain('octet_length(item::text)');
+  expect(execute.mock.calls[0][0]).toContain('position=1 OR bytes<=33554432');
   expect(execute.mock.calls[1][0]).toContain('delivered IS NOT NULL AND payload NOT LIKE');
   await expect(outbox.archiveDelivered(until, archive, 5)).resolves.toBe(0);
   expect(execute.mock.calls[3][0]).toContain('LIMIT 5');

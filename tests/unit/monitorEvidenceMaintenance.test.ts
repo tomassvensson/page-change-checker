@@ -22,6 +22,30 @@ it('rejects truncated archives and mismatched images', () => {
   }
 });
 
+it('resumes a fixed index across restarts, refreshes retention and rebuilds after corruption', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sweep-'));
+  try {
+    const store = new EvidenceStore(root, 1);
+    const at = '2026-01-01T00:00:00Z',
+      now = '2026-01-04T00:00:00Z';
+    const ids = [1, 2, 3].map((n) => store.put(n, undefined, at));
+    const first = store.sweep(now, ids, '', 1);
+    expect(first).toEqual({ count: 0, cursor: 'offset:1' });
+    const late = store.put(4, undefined, at);
+    expect(new EvidenceStore(root).sweep(now, [], first.cursor, 2)).toEqual({
+      count: 2,
+      cursor: ''
+    });
+    expect(store.get(late).expired).toBe(false);
+    writeFileSync(join(root, '.expiry-index'), 'x'.repeat(65));
+    expect(() => store.sweep(now, [], first.cursor)).toThrow('Invalid expiry index');
+    expect(store.sweep(now, [], first.cursor)).toEqual({ count: 2, cursor: '' });
+    expect(() => store.sweep(now, [], '', 0)).toThrow('Invalid sweep size');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('resumes bounded cleanup and protects retained evidence across batches', () => {
   const root = mkdtempSync(join(tmpdir(), 'evidence-maintenance-'));
   try {
