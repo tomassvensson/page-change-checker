@@ -1,3 +1,4 @@
+import { freshness } from './health.js';
 import { dailyDiagnostics, dayKey } from './journal.js';
 import type { CheckRecord, ContentEvent, EventMarker } from './journal.js';
 
@@ -44,7 +45,7 @@ function currentHealth(target: PeriodTarget, all: CheckRecord[], until: string) 
   const stale = Boolean(
     last &&
     Date.parse(until) - Date.parse(last.endedAt) >
-      Math.max(86400000, (target.intervalMs ?? 1800000) * 3)
+      freshness(target.intervalMs ?? 1800000).reportAfterMs
   );
   const currentStatus = latestStatus(last, stale, currentMessages);
   const consecutiveFailures = [...all]

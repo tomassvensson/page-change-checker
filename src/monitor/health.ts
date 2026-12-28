@@ -1,3 +1,10 @@
+/** Surface three missed checks in reports. A single delayed check must not
+ * escalate by email, and daily targets retain their longer cadence. */
+export function freshness(intervalMs: number) {
+  const reportAfterMs = Math.max(90 * 60000, intervalMs * 3);
+  return { reportAfterMs, alertAfterMs: Math.max(86400000, reportAfterMs) };
+}
+
 export interface HealthSnapshot {
   now: string;
   lastCompletedAt: string | null;
@@ -89,7 +96,7 @@ export function sustainedDegradation(snapshot: HealthSnapshot): string[] {
   const checksStale = age(snapshot.lastCompletedAt) > snapshot.intervalMs * 3;
   if (!snapshot.taskRunning && checksStale) issues.push('scheduled-task-stopped');
   if (checksStale) issues.push('checks-stale');
-  if (age(snapshot.lastSuccessAt) > Math.max(86400000, snapshot.intervalMs * 3))
+  if (age(snapshot.lastSuccessAt) > freshness(snapshot.intervalMs).alertAfterMs)
     issues.push('validated-success-stale');
   if (snapshot.unsentEvents > 0) issues.push('delivery-backlog');
   if (snapshot.historyBacklog > 0) issues.push('history-backlog');

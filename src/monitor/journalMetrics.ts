@@ -1,3 +1,4 @@
+import { freshness } from './health.js';
 import type { CheckRecord, MonitorJournal } from './journal.js';
 
 export type JournalTarget = { id: string; label?: string; url?: string; intervalMs: number };
@@ -46,7 +47,8 @@ export function journalMetrics(
         lastSuccess,
         sinceLastSuccessMs: lastSuccess ? end - Date.parse(lastSuccess) : null,
         coverageAgeMs: end - Date.parse(lastSuccess ?? coverageStart),
-        staleAfterMs: Math.max(86400000, intervalMs * 3),
+        staleAfterMs: freshness(intervalMs).alertAfterMs,
+        reportAfterMs: freshness(intervalMs).reportAfterMs,
         neverSucceeded: !lastSuccess,
         durationMs: rows.reduce(
           (sum, c) => sum + Date.parse(c.endedAt) - Date.parse(c.startedAt),
@@ -66,7 +68,7 @@ export function journalMetrics(
       .filter(
         (t) =>
           (t.attempts >= 3 && t.validatedSuccessRate !== null && t.validatedSuccessRate < 0.5) ||
-          t.coverageAgeMs > t.staleAfterMs
+          t.coverageAgeMs > t.reportAfterMs
       )
       .map((t) => t.target)
   };

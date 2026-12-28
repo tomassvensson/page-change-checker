@@ -100,6 +100,11 @@ it('never uses a future recovery as proof that the current failure has recovered
   expect(result[0].diagnostics[0].recovered).toBe(false);
   expect(renderReportOverview(result).text).not.toContain('All 1');
 });
+it('marks a half-hourly check stale after three missed intervals without waiting a whole day', () => {
+  expect(rows([check('2026-11-17T08:00:00Z', true)], 1800000)[0].currentStatus).toBe('stale');
+  expect(rows([check('2026-11-17T09:00:00Z', true)], 1800000)[0].currentStatus).toBe('healthy');
+});
+
 it('marks repeated failures actionable while respecting daily target cadence', () => {
   expect(
     rows(['07', '08', '09'].map((h) => check(`2026-11-17T${h}:00:00Z`, false)))[0].needsAction

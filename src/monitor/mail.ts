@@ -149,10 +149,11 @@ async function renderUnresolved(
   const issues = rows
     .filter((row) => ['failed', 'incomplete', 'stale'].includes(row.currentStatus))
     .map((row) => {
+      const detail = row.currentMessages.join('; ').split('\n')[0].slice(0, 240);
       const reason =
         row.currentStatus === 'stale'
-          ? 'Check overdue'
-          : row.currentMessages.join('; ').split('\n')[0].slice(0, 240) || row.currentStatus;
+          ? [detail, 'Check overdue'].filter(Boolean).join('; ')
+          : detail || row.currentStatus;
       const last = row.lastSuccess
         ? new Date(row.lastSuccess).toLocaleString('de-DE', { timeZone: 'Europe/Berlin' }) +
           ' Berlin'

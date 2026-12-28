@@ -123,7 +123,7 @@ it.each([false, true])(
         expect(mail.html.indexOf('Example — Offline')).toBeLessThan(
           mail.html.indexOf('Current monitor status')
         );
-        expect(mail.text).toMatch(/^Unresolved checks \(1\)\nExample — Offline/);
+        expect(mail.text).toMatch(/^Unresolved checks \(1\)\nExample — Offline; Check overdue/);
       }
       expect(mail.html).toContain(
         recovered
