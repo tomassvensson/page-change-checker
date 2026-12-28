@@ -33,7 +33,9 @@ async function verifyPermissions(schema: string) {
  GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO fixture_runtime;
  GRANT USAGE ON ALL SEQUENCES IN SCHEMA ${schema} TO fixture_runtime;
  GRANT INSERT ON ${schema}.monitor_checks,${schema}.monitor_delivery TO fixture_runtime;
- GRANT INSERT,UPDATE ON ${schema}.monitor_outbox TO fixture_runtime;
+ GRANT INSERT ON ${schema}.monitor_outbox TO fixture_runtime;
+ GRANT UPDATE (attempts, owner, lease_until, state, failure_class, next_attempt, delivered, payload)
+   ON ${schema}.monitor_outbox TO fixture_runtime;
  COMMIT;`);
   const sql = runtimeClient();
   expect(
@@ -52,6 +54,8 @@ async function verifyPermissions(schema: string) {
     `UPDATE ${ledger} SET validated=0`,
     `TRUNCATE ${ledger}`,
     `CREATE TABLE ${schema}.extra(id integer)`,
+    `UPDATE ${schema}.monitor_outbox SET id=id WHERE false`,
+    `UPDATE ${schema}.monitor_outbox SET recipient=recipient WHERE false`,
     `DELETE FROM ${schema}.monitor_outbox`
   ]) {
     await expect(sql(statement + ';')).rejects.toThrow('SQLSTATE 42501');

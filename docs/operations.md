@@ -167,11 +167,21 @@ Stop the service before manual restore, preserve the failed database for
 forensics, and copy the selected backup into `databasePath` with owner-only
 permissions.
 
-For PostgreSQL, back up the active schema with the server's backup tooling.
+For PostgreSQL, back up all monitor schemas with the server's backup tooling.
 Back up private settings and local evidence separately; the database does not
-contain browser profiles or all screenshot files. Restore to a new schema first
-and check baselines, pending outbox messages, and the last accepted digest before
-pointing the monitor at it.
+contain browser profiles or all screenshot files. Rehearse restores in a new,
+isolated database with no application or notification worker connected. Check
+restored rows, baselines, pending outbox messages and the last accepted digest.
+Store the verification result alongside the archive. Keep the last known-good
+copy until a newer restore has passed; never treat an unverified dump as its
+replacement.
+
+Use separate runtime and maintenance credentials. The normal runtime should
+not own journal objects or have schema creation rights. Grant outbox updates
+only on `attempts`, `owner`, `lease_until`, `state`, `failure_class`,
+`next_attempt`, `delivered` and `payload`. The runtime needs to insert new
+outbox rows, but should not update existing message IDs or recipients. Validate
+both claims and delivery recovery with these grants before rollout.
 
 A retained SQLite copy from a PostgreSQL cutover is a pre-cutover checkpoint.
 Once PostgreSQL has accepted new checks or delivery acknowledgements, switching
