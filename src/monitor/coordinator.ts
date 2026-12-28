@@ -26,59 +26,98 @@ export async function runTargetBatch<
     if (!items.length) continue;
     const context = await openBatchContext(origin, items, runtime, results);
     if (!context) continue;
-    try {
-      for (const [index, target] of items.entries()) {
-        if (runtime.deferred?.(target)) continue;
-        const attempt = target === pending[0] ? firstAttempt : 1;
-        if (remaining(runtime) <= 0) {
-          if (runtime.yieldAtDeadline) break;
-          throw new Error('Run deadline reached; completed checks/events remain durable');
-        }
-        let result: R;
-        let timedOut = false;
-        const controller = new AbortController();
-        try {
-          const inspection = runtime.inspect(context, target, controller.signal, attempt);
-          result = runtime.targetBudgetMs
-            ? await bounded(
-                inspection,
-                Math.min(runtime.targetBudgetMs, remaining(runtime)),
-                'Target check'
-              )
-            : await inspection;
-        } catch (error) {
-          timedOut = error instanceof BudgetExceeded;
-          if (timedOut) controller.abort();
-          result = runtime.failure(target, error, 'inspection');
-        }
-        const delay = runtime.retryDelay?.(target, result, attempt);
-        if (delay && remaining(runtime) > delay + (runtime.targetBudgetMs ?? 0)) {
-          queue.push({
-            origin,
-            items: items.slice(index),
-            attempt: attempt + 1,
-            readyAt: (runtime.now ?? Date.now)() + delay
-          });
-          break;
-        }
-        await runtime.persist(target, result);
-        results.push(result);
-        if (timedOut) {
-          if (index + 1 < items.length)
-            queue.push({ origin, items: items.slice(index + 1), readyAt: 0, attempt: 1 });
-          break;
-        }
-      }
-    } finally {
-      const closing = context.close();
-      if (runtime.closeBudgetMs)
-        await bounded(closing, runtime.closeBudgetMs, 'Browser cleanup').catch((error: unknown) => {
-          runtime.cleanupFailure?.(error);
-        });
-      else await closing;
-    }
+    const retry = await inspectGroup(items, pending[0], firstAttempt, context, runtime, results);
+    if (retry) queue.push({ origin, ...retry });
   }
   return results;
+}
+
+type Closable = { close: () => Promise<void> };
+async function inspectOne<T, R, C>(
+  context: C,
+  target: T,
+  attempt: number,
+  runtime: BatchRuntime<T, R, C>
+) {
+  const controller = new AbortController();
+  try {
+    const inspection = runtime.inspect(context, target, controller.signal, attempt);
+    const result = runtime.targetBudgetMs
+      ? await bounded(
+          inspection,
+          Math.min(runtime.targetBudgetMs, remaining(runtime)),
+          'Target check'
+        )
+      : await inspection;
+    return { result, timedOut: false };
+  } catch (error) {
+    const timedOut = error instanceof BudgetExceeded;
+    if (timedOut) controller.abort();
+    return { result: runtime.failure(target, error, 'inspection'), timedOut };
+  }
+}
+
+async function closeGroup<T, R, C extends Closable>(context: C, runtime: BatchRuntime<T, R, C>) {
+  if (!runtime.closeBudgetMs) {
+    await context.close();
+    return true;
+  }
+  try {
+    await bounded(context.close(), runtime.closeBudgetMs, 'Browser cleanup');
+    return true;
+  } catch (error) {
+    runtime.cleanupFailure?.(error);
+    return false;
+  }
+}
+
+function mayContinue(runtime: {
+  deadline?: number;
+  now?: () => number;
+  yieldAtDeadline?: boolean;
+}) {
+  if (remaining(runtime) > 0) return true;
+  if (runtime.yieldAtDeadline) return false;
+  throw new Error('Run deadline reached; completed checks/events remain durable');
+}
+
+async function inspectGroup<T, R, C extends Closable>(
+  items: T[],
+  head: T,
+  firstAttempt: number,
+  context: C,
+  runtime: BatchRuntime<T, R, C>,
+  results: R[]
+) {
+  let retry: { items: T[]; attempt: number; readyAt: number } | undefined;
+  let closed: boolean;
+  try {
+    for (const [index, target] of items.entries()) {
+      if (!mayContinue(runtime)) break;
+      if (runtime.deferred?.(target)) continue;
+      const attempt = target === head ? firstAttempt : 1;
+      const { result, timedOut } = await inspectOne(context, target, attempt, runtime);
+      const delay = runtime.retryDelay?.(target, result, attempt);
+      if (delay && remaining(runtime) > delay + (runtime.targetBudgetMs ?? 0)) {
+        retry = {
+          items: items.slice(index),
+          attempt: attempt + 1,
+          readyAt: (runtime.now ?? Date.now)() + delay
+        };
+        break;
+      }
+      await runtime.persist(target, result);
+      results.push(result);
+      if (timedOut) {
+        retry = { items: items.slice(index + 1), readyAt: 0, attempt: 1 };
+        break;
+      }
+    }
+  } finally {
+    closed = await closeGroup(context, runtime);
+  }
+  // Never reuse a profile whose previous context may still own it.
+  return closed && retry?.items.length ? retry : undefined;
 }
 
 type BatchRuntime<T, R, C> = {

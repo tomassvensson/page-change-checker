@@ -89,6 +89,30 @@ it('does not consume finalization time on a startup retry', async () => {
   expect(failure).toHaveBeenCalledWith(target, expect.any(Error), 'launch');
 });
 
+it('does not reopen an origin while cleanup is pending after cancellation', async () => {
+  const open = vi.fn(() => Promise.resolve({ close: () => new Promise<void>(() => undefined) }));
+  const aborted = vi.fn();
+  const results = await runTargetBatch(
+    ['a', 'b'].map((id) => ({ id, url: 'https://example.test/' + id })),
+    {
+      open,
+      inspect: (_, target, signal) =>
+        new Promise<string>(() =>
+          signal.addEventListener('abort', () => {
+            aborted(target.id);
+          })
+        ),
+      targetBudgetMs: 5,
+      closeBudgetMs: 5,
+      persist: vi.fn(),
+      failure: () => 'timed out'
+    }
+  );
+  expect(results).toEqual(['timed out']);
+  expect(aborted).toHaveBeenCalledWith('a');
+  expect(open).toHaveBeenCalledOnce();
+});
+
 it('keeps the saved result when browser cleanup stalls', async () => {
   const persist = vi.fn();
   const cleanupFailure = vi.fn();
