@@ -48,11 +48,15 @@ export async function sendQueuedMail(
     text: payload.text,
     html: payload.html,
     attachments: [
-      {
-        filename: 'monitor-report.html',
-        content: payload.portableHtml ?? payload.html,
-        contentType: 'text/html'
-      },
+      ...(payload.portableHtml === ''
+        ? []
+        : [
+            {
+              filename: 'monitor-report.html',
+              content: payload.portableHtml ?? payload.html,
+              contentType: 'text/html'
+            }
+          ]),
       ...payload.attachments.map((a) => ({
         ...a,
         content: Buffer.from(a.content, 'base64')

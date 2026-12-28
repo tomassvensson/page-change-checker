@@ -601,7 +601,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
       if (stop - Date.now() < 90000) return;
       const cursorPath = join(monitorDir, 'evidence-maintenance-cursor.json');
       const cursor = existsSync(cursorPath) ? z.string().catch('').parse(readJson(cursorPath)) : '';
-      const maintenance = evidenceStore.expireBatch(
+      const maintenance = evidenceStore.sweep(
         new Date().toISOString(),
         retainedEvidence,
         cursor,
@@ -1392,6 +1392,7 @@ export async function runLocalMonitor(root: string, args: string[] = process.arg
     );
     await projectMonitorMail(journal, {
       additionalFailures: localAdapter.additionalFailures,
+      maxMessageBytes: email.maxMessageBytes,
       targets: settings.targets
         .filter((t) => t.enabled !== false)
         .map((t) => ({

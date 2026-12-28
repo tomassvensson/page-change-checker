@@ -7,6 +7,7 @@ import { safeDiscussionUrl } from './discussion.js';
 import { dailyDiagnostics, dayKey } from './journal.js';
 import type { CheckRecord, ContentEvent } from './journal.js';
 import type { MailJournal } from './mailJournal.js';
+import { mailParts } from './mailParts.js';
 import { periodSummary, renderPeriodSummary, renderReportOverview } from './period.js';
 import type { PeriodTarget } from './period.js';
 function describeAlert(alert: NonNullable<EvidenceResult['alerts']>[number]) {
@@ -179,6 +180,7 @@ async function renderUnresolved(
 }
 
 type MailProjectionOptions = {
+  maxMessageBytes?: number;
   additionalFailures?: () => string[] | Promise<string[]>;
   targets: PeriodTarget[];
   checks: CheckRecord[];
@@ -461,8 +463,9 @@ async function projectMailBatch(
       };
     })
   );
-  await journal.projectDestinations(messages, 'email', options.now);
-  return ids.length;
+  const parts = messages.flatMap((message) => mailParts(message, options.maxMessageBytes));
+  await journal.projectDestinations(parts, 'email', options.now);
+  return parts.length;
 }
 
 export function verifyAcceptance(

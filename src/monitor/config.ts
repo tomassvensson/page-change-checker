@@ -128,6 +128,7 @@ export const monitorSettingsSchema = z
       .strictObject({
         enabled: z.boolean(),
         sendOnNewEvents: z.boolean().optional(),
+        maxMessageBytes: z.number().int().min(1048576).max(33554432).optional(),
         sendAfterHour: hour,
         from: z.email(),
         to: z.array(z.email()).min(1),
